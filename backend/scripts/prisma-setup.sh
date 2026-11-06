@@ -10,6 +10,8 @@
 #   development                       -> db push       (fast iteration)
 #   production, no migrations         -> db push       (legacy / migrate-less apps)
 #   production, with migrations       -> migrate deploy (history-driven)
+#   production, migrations never ran  -> additive schema.prisma changes only
+#     (db-push-built DB that does not match prisma/migrations/)
 #
 # "with migrations" means prisma/migrations/ actually contains migration
 # directories. An empty or leftover migrations/ dir counts as "no migrations"
@@ -73,6 +75,31 @@ fi
 sync_with_db_push() {
   echo "Pushing schema to database (db push)..."
   bunx prisma db push --accept-data-loss
+}
+
+# For a production database db push built and prisma/migrations/ never ran on:
+# apply schema.prisma only when every change is additive, in one transaction.
+# Any other change makes Prisma rebuild the SQLite table, which can drop
+# triggers and reset AUTOINCREMENT, so it parks as before.
+additive_sync_or_park() {
+  local why="$1" sql statements rc=0
+  sql="$(bunx prisma migrate diff --from-url "file:${DB_FILE}" \
+    --to-schema-datamodel prisma/schema.prisma --script)" \
+    || prisma_park "${why} could not work out the changes schema.prisma needs (see above). Nothing was changed."
+  echo "Changes schema.prisma needs:"
+  echo "${sql}"
+  # Judge statements only: drop quoted names and values, and foreign-key actions.
+  statements="$(sed -E "s/\"[^\"]*\"//g; s/'[^']*'//g; s/ON (DELETE|UPDATE) (CASCADE|RESTRICT|SET NULL|SET DEFAULT|NO ACTION)//g" <<<"${sql}")" \
+    || prisma_park "${why} could not check the changes (sed failed). Nothing was changed."
+  grep -Eiq '\b(DROP|PRAGMA|INSERT|UPDATE|DELETE|RENAME|REPLACE)\b' <<<"${statements}" || rc=$?
+  if [[ "${rc}" -ne 1 ]]; then  # 0: a rebuild or drop; above 1: grep failed. Both park.
+    prisma_park "${why} schema.prisma needs changes that rebuild or drop existing tables (SQL above). Nothing was changed."
+  fi
+  echo "Applying the additive changes in one transaction..."
+  if ! printf 'BEGIN IMMEDIATE;\n%s\nCOMMIT;\n' "${sql}" | sqlite3 -bail "${DB_FILE}"; then
+    prisma_park "${why} applying the additive changes failed and was rolled back (see above). Nothing was changed."
+  fi
+  rm -f "${DATA_DIR:-/data}/.vibecode-backend-parked" 2>/dev/null || true
 }
 
 migrate_deploy_or_park() {
@@ -360,10 +387,11 @@ else
       baseline_migrations "$(cat "${BASELINE_MARKER}")"
       rm -f "${BASELINE_MARKER}"
       migrate_deploy_or_park
-    elif [[ "${diff_rc}" -eq 2 ]]; then
-      prisma_park "database predates Prisma Migrate and its live schema does not match the migration history (drift detected). Baselining would skip pending schema changes and risk data loss."
     else
-      prisma_park "could not determine schema drift ('prisma migrate diff' exited ${diff_rc}); refusing to baseline blindly."
+      # The migrations on disk never ran here (drift) or cannot be replayed, so
+      # they do not describe this database. Parking here took the app down.
+      echo "Live schema does not match prisma/migrations/ ('prisma migrate diff' exited ${diff_rc})."
+      additive_sync_or_park "database predates Prisma Migrate and does not match prisma/migrations/;"
     fi
   fi
 fi
