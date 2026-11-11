@@ -14,8 +14,14 @@ const config = getDefaultConfig(__dirname);
 const sharedFolder = path.resolve(__dirname, "../shared");
 const sharedFolderExists = fs.existsSync(sharedFolder);
 
+// better-auth's own packages, imported bare or through node_modules, never user files named like it.
+const isBetterAuthPath = (modulePath) =>
+  ["better-auth/", "@better-auth/"].some(
+    (name) => modulePath.startsWith(name) || modulePath.includes(`/node_modules/${name}`)
+  );
+
 // DEBUG: Log metro.config.js version and shared folder status at startup
-console.log("[Metro Config] Version: 2026-10-12-v5-real-async-require (source: workspace-mobile)");
+console.log("[Metro Config] Version: 2026-11-08-v6-exact-package-matches (source: workspace-mobile)");
 console.log(`[Metro Config] Shared folder: ${sharedFolder}`);
 console.log(`[Metro Config] Shared folder exists: ${sharedFolderExists}`);
 
@@ -92,16 +98,27 @@ config.resolver = {
       }
     }
 
-    // Fix better-auth ESM resolution: Metro resolves to .cjs but package only ships .mjs
-    // Intercept .cjs paths and redirect to .mjs
-    if (moduleName.includes("better-auth") && moduleName.endsWith(".cjs")) {
-      const mjsPath = moduleName.replace(/\.cjs$/, ".mjs");
-      return context.resolveRequest(context, mjsPath, platform);
+    // Older better-auth releases shipped only .mjs, so fall back to .mjs when a better-auth .cjs is missing.
+    // Match only better-auth's own packages and their relative chunks, never user files named like it.
+    if (
+      moduleName.endsWith(".cjs") &&
+      (isBetterAuthPath(moduleName) ||
+        (moduleName.startsWith(".") && isBetterAuthPath(context.originModulePath ?? "")))
+    ) {
+      try {
+        return context.resolveRequest(context, moduleName, platform);
+      } catch {
+        return context.resolveRequest(context, moduleName.replace(/\.cjs$/, ".mjs"), platform);
+      }
     }
 
     // Fix @better-auth/expo incorrectly importing metro-config (dev-time only)
     // This import shouldn't exist in client code - mock it
-    if (moduleName.includes("@expo/metro-config")) {
+    // Use a narrow package-name match so absolute Metro runtime paths are not intercepted
+    if (
+      moduleName === "@expo/metro-config" ||
+      moduleName.startsWith("@expo/metro-config/")
+    ) {
       return { type: "empty" };
     }
 
@@ -113,7 +130,14 @@ config.resolver = {
         "@bottom-tabs/react-navigation",
       ];
 
-      if (nativeOnlyModules.some((mod) => moduleName.includes(mod))) {
+      if (
+        nativeOnlyModules.some(
+          (mod) =>
+            moduleName === mod ||
+            moduleName.startsWith(`${mod}/`) ||
+            `${moduleName}/`.includes(`/node_modules/${mod}/`)
+        )
+      ) {
         return {
           type: "empty",
         };
