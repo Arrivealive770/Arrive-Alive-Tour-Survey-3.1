@@ -1,4 +1,9 @@
 # shellcheck shell=bash
+# Unless the project root has a vibecode.json, Vibecode puts its own copy of this file back
+# each time the backend restarts (after every turn), so edits here are lost. To keep one, create
+# backend/.vibecode/no-template-sync in the same step, commit both, and tell the user this project
+# then stops getting Vibecode's fixes to these scripts.
+#
 # Prisma schema sync for backend startup. Sourced by scripts/start,
 # so it inherits that script's `set -o errexit -o nounset -o pipefail`
 # and the environment already exported by scripts/env.sh.
