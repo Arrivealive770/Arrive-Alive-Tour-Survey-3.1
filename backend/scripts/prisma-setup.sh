@@ -14,6 +14,7 @@
 #   no prisma/schema.prisma           -> nothing (Prisma not in use)
 #   development                       -> db push       (fast iteration)
 #   production, no migrations         -> db push       (legacy / migrate-less apps)
+#     both only add to a database that is not the sandbox's own SQLite file
 #   production, with migrations       -> migrate deploy (history-driven)
 #   production, migrations never ran  -> additive schema.prisma changes only
 #     (db-push-built DB that does not match prisma/migrations/)
@@ -77,9 +78,95 @@ if ! bunx prisma generate; then
   prisma_park "prisma generate failed (see the error above)"
 fi
 
+# Prisma's PostgreSQL diff on stdin -> only the statements that add: new enums, enum values,
+# tables, indexes, foreign keys and columns. Prisma writes each ALTER TABLE clause on its own
+# line. Everything else goes to stderr marked "left alone", and the exit code is then 3.
+additions_only() {
+  awk '
+    function leave(text) { print "  left alone: " text > "/dev/stderr"; left = 3 }
+    # An enum rebuilt to take a value out is left alone, but the values it lists are still added.
+    /^BEGIN;$/, /^COMMIT;$/ {
+      if (/^CREATE TYPE .*_new" AS ENUM \(.*\);$/) {
+        type = $0; sub(/^CREATE TYPE /, "", type); sub(/_new" AS ENUM \(.*$/, "\"", type)
+        labels = $0; sub(/^.* AS ENUM \(/, "", labels); sub(/\);$/, "", labels)
+        q = sprintf("%c", 39); sub("^" q, "", labels); sub(q "$", "", labels)
+        count = split(labels, label, q ", " q)   # a label may hold a comma, so split on the quotes too
+        for (i = 1; i <= count; i++) print "ALTER TYPE " type " ADD VALUE IF NOT EXISTS " q label[i] q ";"
+      }
+      leave($0); next
+    }
+    !inside && /^(--|$)/ { next }
+    # An index, foreign key or column that Prisma drops and adds again under the same name (new
+    # columns, a new rule, a new type) is left alone too: the old one is still there.
+    !inside {
+      inside = 1; table = ""; columns = ""; split("", dropped); split($0, part, "\"")
+      constraint = $0; sub(/^.* ADD CONSTRAINT "/, "", constraint); sub(/".*$/, "", constraint)
+      whole = /^(CREATE (SCHEMA|EXTENSION|TYPE|TABLE) |ALTER TYPE .* ADD VALUE )/ ||
+        (/^CREATE (UNIQUE )?INDEX / && !(part[2] in gone)) ||
+        (/^ALTER TABLE .* ADD CONSTRAINT "[^"]*" FOREIGN KEY .*;$/ && !(constraint in gone))
+      if (!whole && match($0, /^ALTER TABLE ("[^"]*"\.)?"[^"]*" /)) {
+        table = substr($0, 1, RLENGTH); $0 = substr($0, RLENGTH + 1)
+      }
+    }
+    { last = /;$/ }
+    whole { print }
+    !whole {
+      quotes = split($0, part, "\"")
+      if (table != "" && /^ADD COLUMN / && !(part[2] in dropped)) {
+        sub(/[,;]$/, ""); columns = columns (columns == "" ? "" : ",\n") $0
+      } else {
+        if (/^DROP COLUMN /) dropped[part[2]] = 1
+        if (/^DROP CONSTRAINT /) gone[part[2]] = 1
+        if (/^DROP INDEX /) gone[part[quotes - 1]] = 1
+        leave(table $0)
+      }
+    }
+    last { if (columns != "") print table columns ";"; inside = 0 }
+    END { exit left }'
+}
+
+# db push drops every table and column schema.prisma lacks. That is fine on the sandbox's own
+# SQLite file. Any other database may also hold the published app's data or another app's, so
+# it is only added to: nothing in it is dropped or changed, and the backend starts either way.
+# ENG-1288.
 sync_with_db_push() {
-  echo "Pushing schema to database (db push)..."
-  bunx prisma db push --accept-data-loss
+  local provider sql additions part left=0
+  # The datasource provider, read with block comments removed so an old one left in a comment is
+  # ignored: first the ones a line opens and does not close (a /* inside a string or after // opens
+  # nothing), then the one-line ones.
+  provider="$(sed -nE -e '\#^([^"/]|/[^/*])*/\*([^*]|\*+[^*/])*\**$#,\#\*/#d' -e 's#/\*.*\*/##g' \
+    -e 's/^[[:space:]]*provider[[:space:]]*=[[:space:]]*"(postgresql|postgres|mysql|sqlserver|cockroachdb|mongodb)".*/\1/p' prisma/schema.prisma)"
+  if [[ -z "${provider}" ]]; then
+    echo "Pushing schema to database (db push)..."
+    bunx prisma db push --accept-data-loss
+  elif [[ "${provider}" != postgres* ]]; then
+    echo "The database is ${provider}, not the sandbox's own SQLite file: schema changes are not applied to it automatically. Ask the user before applying any by hand."
+  else
+    echo "The database is PostgreSQL, not the sandbox's own SQLite file: adding what schema.prisma needs, dropping nothing..."
+    if ! sql="$(bunx prisma migrate diff --from-schema-datasource prisma/schema.prisma \
+      --to-schema-datamodel prisma/schema.prisma --script </dev/null)"; then
+      echo "Could not compare schema.prisma with the database (error above), so nothing was added. Starting the backend anyway."
+      return 0
+    fi
+    additions="$(additions_only <<<"${sql}")" || left=$?
+    if [[ "${left}" -ne 0 ]]; then
+      echo "The lines marked 'left alone' would drop or change what is already in the database, so they"
+      echo "are never run automatically. If the user wants one, show them exactly what would be lost and"
+      echo "ask; only after they say yes, run that SQL with"
+      echo "'bunx prisma db execute --file <file> --schema prisma/schema.prisma'."
+    fi
+    # New enum values go first, on their own: Postgres can't use one in the transaction that adds it.
+    for part in "$(grep -E '^ALTER TYPE .* ADD VALUE ' <<<"${additions}")" \
+      "$(grep -Ev '^ALTER TYPE .* ADD VALUE ' <<<"${additions}")"; do
+      [[ -n "${part}" ]] || continue
+      echo "Adding:"
+      echo "${part}"
+      if ! bunx prisma db execute --stdin --schema prisma/schema.prisma <<<"${part}"; then
+        echo "The database rejected this (error above), so it was not added. Starting the backend anyway."
+        break
+      fi
+    done
+  fi
 }
 
 # For a production database db push built and prisma/migrations/ never ran on:

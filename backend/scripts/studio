@@ -8,9 +8,13 @@ set -e
 # Load shared environment setup
 source "$(dirname "$0")/env.sh"
 
-# Install dependencies
-echo "Installing dependencies..."
-bun install
+# Install dependencies, unless vibecode-release prepare already did for this release
+if [ -f "$(dirname "$0")/../../.vibecode-prepared" ]; then
+  echo "Skipping bun install, .vibecode-prepared is present"
+else
+  echo "Installing dependencies..."
+  bun install
+fi
 
 if [ ! -f "prisma/schema.prisma" ]; then
   echo "No prisma/schema.prisma found. Studio requires a Prisma schema."
