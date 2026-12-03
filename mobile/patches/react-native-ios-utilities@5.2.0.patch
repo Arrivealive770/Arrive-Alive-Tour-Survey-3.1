@@ -1,0 +1,137 @@
+diff --git a/ios/Sources/Extensions+Helpers/RCTView+Helpers.swift b/ios/Sources/Extensions+Helpers/RCTView+Helpers.swift
+index 09be306..dd72069 100644
+--- a/ios/Sources/Extensions+Helpers/RCTView+Helpers.swift
++++ b/ios/Sources/Extensions+Helpers/RCTView+Helpers.swift
+@@ -25,15 +25,9 @@ public extension RCTView {
+     return rootView.recursivelyFindSubview(whereType: targetType);
+   };
+   
+-  var closestParentReactContentView: RCTRootContentView? {
+-    let targetType = RCTRootContentView.self;
+-  
+-    if let match = self.recursivelyFindParentView(whereType: targetType) {
+-      return match;
+-    };
+-    
+-    guard let rootView = self.rootViewForCurrentWindow else { return nil };
+-    return rootView.recursivelyFindSubview(whereType: targetType);
++  // RN 0.88: RCTRootContentView (legacy arch) is gone.
++  var closestParentReactContentView: RCTView? {
++    return nil;
+   };
+   
+   var reactTouchHandlers: [RCTTouchHandler]? {
+diff --git a/ios/Sources/ObjcHelpers/UIApplication+RNIHelpers.mm b/ios/Sources/ObjcHelpers/UIApplication+RNIHelpers.mm
+index a3cb952..f9876c8 100644
+--- a/ios/Sources/ObjcHelpers/UIApplication+RNIHelpers.mm
++++ b/ios/Sources/ObjcHelpers/UIApplication+RNIHelpers.mm
+@@ -120,7 +120,7 @@
+     return [[UIApplication sharedApplication] reactBridgeAdapter];
+   };
+   
+-  return [reactAppDelegate bridgeAdapter];
++  return nil; // RN 0.88: no bridge adapter (legacy arch removed)
+   #else
+   
+   return [[UIApplication sharedApplication] reactBridgeAdapter];
+@@ -140,7 +140,7 @@
+     return nil;
+   };
+   
+-  return [reactBridgeAdapter surfacePresenter];
++  return nil; // RN 0.88: no bridge adapter
+ }
+ 
+ - (RCTMountingManager *)reactMountingManager
+diff --git a/ios/Sources/ObjcHelpers/UIView+RNIPaperHelpers.mm b/ios/Sources/ObjcHelpers/UIView+RNIPaperHelpers.mm
+index 4083b04..9ea085d 100644
+--- a/ios/Sources/ObjcHelpers/UIView+RNIPaperHelpers.mm
++++ b/ios/Sources/ObjcHelpers/UIView+RNIPaperHelpers.mm
+@@ -31,7 +31,7 @@
+     [[UIApplication sharedApplication] reactBridgeAdapter];
+     
+   if(reactBridgeAdapter != nil){
+-    return reactBridgeAdapter.bridge;
++    return nil; // RN 0.88: no bridge
+   };
+   #else
+   RCTRootView *reactPaperRootView = [self reactGetPaperRootView];
+diff --git a/ios/Sources/RNIUtilitiesModule/RNIUtilitiesModule.h b/ios/Sources/RNIUtilitiesModule/RNIUtilitiesModule.h
+index addfb6d..445b11d 100644
+--- a/ios/Sources/RNIUtilitiesModule/RNIUtilitiesModule.h
++++ b/ios/Sources/RNIUtilitiesModule/RNIUtilitiesModule.h
+@@ -10,6 +10,7 @@
+ #ifdef RCT_NEW_ARCH_ENABLED
+ #include <RNIUtilitiesSpec/RNIUtilitiesSpec.h>
+ #import <ReactCommon/RCTTurboModule.h>
++#import <ReactCommon/RCTTurboModuleWithJSIBindings.h>
+ 
+ #else
+ #import <React/RCTBridge.h>
+@@ -20,13 +21,12 @@ typedef void (^RNIPromiseRejectBlock)(NSString * _Nonnull);
+ 
+ @interface RNIUtilitiesModule : NSObject
+ #ifdef RCT_NEW_ARCH_ENABLED
+-  <RCTBridgeModule, RCTTurboModule>
++  <RCTBridgeModule, RCTTurboModule, RCTTurboModuleWithJSIBindings>
+ #else
+   <RCTBridgeModule>
+ #endif
+ 
+ + (nonnull instancetype)shared;
+ 
+-- (void)installHostObjectIfNeeded;
+ 
+ @end
+diff --git a/ios/Sources/RNIUtilitiesModule/RNIUtilitiesModule.mm b/ios/Sources/RNIUtilitiesModule/RNIUtilitiesModule.mm
+index 0e53f84..65fc5ab 100644
+--- a/ios/Sources/RNIUtilitiesModule/RNIUtilitiesModule.mm
++++ b/ios/Sources/RNIUtilitiesModule/RNIUtilitiesModule.mm
+@@ -61,31 +61,23 @@ static RNIUtilitiesModule *RNIUtilitiesModuleShared = nil;
+   self = [super init];
+   if (self) {
+     RNIUtilitiesModuleShared = self;
+-    #if !RCT_NEW_ARCH_ENABLED
+-    [self installHostObjectIfNeeded];
+-    #endif
+   };
+   
+   return self;
+ }
+ 
+-- (void)installHostObjectIfNeeded
++// RN 0.88: RCTCxxBridge is gone. RN hands us the runtime through RCTTurboModuleWithJSIBindings.
++- (void)installJSIBindingsWithRuntime:(jsi::Runtime &)runtime
++                          callInvoker:(const std::shared_ptr<CallInvoker> &)callInvoker
++{
++  [self installHostObjectWithRuntime:&runtime];
++}
++
++- (void)installHostObjectWithRuntime:(jsi::Runtime *)jsiRuntime
+ {
+   if(self->_didInstallHostObject){
+     return;
+   };
+-  
+-  RCTBridge *bridge = [RCTBridge currentBridge];
+-  
+-  RCTCxxBridge *cxxBridge = (RCTCxxBridge *)bridge;
+-  if (cxxBridge == nil) {
+-    return;
+-  };
+-  
+-  auto jsiRuntime = (jsi::Runtime *)cxxBridge.runtime;
+-  if (jsiRuntime == nil) {
+-    return;
+-  };
+     
+   auto &runtime = *jsiRuntime;
+   __weak auto weakSelf = self;
+@@ -384,7 +376,6 @@ static RNIUtilitiesModule *RNIUtilitiesModuleShared = nil;
+ /// Doesn't get called...
+ - (std::shared_ptr<TurboModule>)getTurboModule:(const ObjCTurboModule::InitParams &)params
+ {
+- [self installHostObjectIfNeeded];
+  return std::make_shared<react::NativeRNIUtilitiesModuleSpecJSI>(params);
+ }
+ #endif

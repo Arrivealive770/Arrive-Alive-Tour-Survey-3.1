@@ -1,0 +1,28 @@
+diff --git a/build/PlatformUtils.js b/build/PlatformUtils.js
+index 59c53e4..840bbfb 100644
+--- a/build/PlatformUtils.js
++++ b/build/PlatformUtils.js
+@@ -2,6 +2,9 @@
+ import { requireNativeModule, requireOptionalNativeModule } from 'expo-modules-core';
+ import { getManifestBaseUrl } from './AssetUris';
+ const ExpoUpdates = requireOptionalNativeModule('ExpoUpdates');
++// Inside the Vibecode app, its own module holds the app's assets. A store build has no such module: there
++// expo-updates' assets are used, as upstream, so fonts and images also load in an over-the-air update.
++const VibecodeExpoModule = requireOptionalNativeModule('VibecodeExpoModule');
+ const NativeExpoGoModule = (()=>{
+     try {
+         return requireNativeModule('ExpoGo');
+@@ -21,11 +24,11 @@
+ const shouldUseUpdatesAssetResolution = expoUpdatesIsInstalledAndEnabled && !expoUpdatesIsUsingEmbeddedAssets;
+ // Expo Go always uses the updates module for asset resolution (local assets) since it
+ // overrides the expo-updates module.
+-export const IS_ENV_WITH_LOCAL_ASSETS = isRunningInExpoGo() || shouldUseUpdatesAssetResolution;
++export const IS_ENV_WITH_LOCAL_ASSETS = VibecodeExpoModule ? !!VibecodeExpoModule.enableLocalAssets : isRunningInExpoGo() || shouldUseUpdatesAssetResolution;
+ // Get the localAssets property from the ExpoUpdates native module so that we do
+ // not need to include expo-updates as a dependency of expo-asset
+ export function getLocalAssets() {
+-    return ExpoUpdates?.localAssets ?? {};
++    return (VibecodeExpoModule ? VibecodeExpoModule.localAssets : ExpoUpdates?.localAssets) ?? {};
+ }
+ export function getManifest2() {
+     return Constants.__unsafeNoWarnManifest2;

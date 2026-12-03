@@ -50,3 +50,6 @@ module.exports = ({ config }) => ({
     policy: 'appVersion',
   },
 });
+
+// Added by the Vibecode Expo SDK 58 upgrade: keeps the SDK 58 config rules applied. Do not remove.
+module.exports = require('./app.config.expo58.cjs')(module.exports);

@@ -1,0 +1,163 @@
+diff --git a/build/src/start/interface/commandsTable.js b/build/src/start/interface/commandsTable.js
+index b21095c..66455b5 100644
+--- a/build/src/start/interface/commandsTable.js
++++ b/build/src/start/interface/commandsTable.js
+@@ -128,32 +128,12 @@ function printUsage(options, { verbose, rows }) {
+     const target = options.devClient === false ? `Expo Go` : 'development build';
+     const printPrefix = ({ short })=>{
+         _log.log();
+-        let message = (0, _chalk().default)`Using {cyan ${target}}`;
+-        if (!short) {
+-            message += (0, _chalk().default)` {dim (Press {bold s} to ${switchMsg})}`;
+-        }
+-        _log.log(printItem(message));
+     };
+     if (verbose) {
+         printPrefix({
+             short: true
+         });
+         return logCommandsTable([
+-            {
+-                key: 's',
+-                msg: switchMsg
+-            },
+-            {},
+-            {
+-                key: 'a',
+-                msg: 'open Android',
+-                disabled: isAndroidDisabled
+-            },
+-            {
+-                key: 'shift+a',
+-                msg: 'select an Android device or emulator',
+-                disabled: isAndroidDisabled
+-            },
+             isMac && {
+                 key: 'i',
+                 msg: 'open iOS simulator',
+@@ -164,28 +144,10 @@ function printUsage(options, { verbose, rows }) {
+                 msg: 'select an iOS simulator',
+                 disabled: isIosDisabled
+             },
+-            {
+-                key: 'w',
+-                msg: 'open web',
+-                disabled: isWebDisable
+-            },
+-            {},
+             {
+                 key: 'r',
+                 msg: 'reload app'
+             },
+-            !!options.isWebSocketsEnabled && {
+-                key: 'j',
+-                msg: 'open debugger'
+-            },
+-            !!options.isWebSocketsEnabled && {
+-                key: 'm',
+-                msg: 'toggle menu'
+-            },
+-            !!options.isWebSocketsEnabled && {
+-                key: 'shift+m',
+-                msg: 'more tools'
+-            },
+             {
+                 key: 'o',
+                 msg: 'open project code in your editor'
+@@ -198,26 +160,11 @@ function printUsage(options, { verbose, rows }) {
+         ]).print();
+     }
+     const table = logCommandsTable([
+-        {
+-            key: 's',
+-            msg: switchMsg
+-        },
+-        {},
+-        {
+-            key: 'a',
+-            msg: 'open Android',
+-            disabled: isAndroidDisabled
+-        },
+         isMac && {
+             key: 'i',
+             msg: 'open iOS simulator',
+             disabled: isIosDisabled
+         },
+-        {
+-            key: 'w',
+-            msg: 'open web',
+-            disabled: isWebDisable
+-        },
+         {},
+         {
+             key: 'j',
+@@ -227,14 +174,6 @@ function printUsage(options, { verbose, rows }) {
+             key: 'r',
+             msg: 'reload app'
+         },
+-        !!options.isWebSocketsEnabled && {
+-            key: 'm',
+-            msg: 'toggle menu'
+-        },
+-        !!options.isWebSocketsEnabled && {
+-            key: 'shift+m',
+-            msg: 'more tools'
+-        },
+         {
+             key: 'o',
+             msg: 'open project code in your editor'
+diff --git a/build/src/start/interface/interactiveActions.js b/build/src/start/interface/interactiveActions.js
+index 6cb4b6c..01669bd 100644
+--- a/build/src/start/interface/interactiveActions.js
++++ b/build/src/start/interface/interactiveActions.js
+@@ -142,7 +142,7 @@ class DevServerManagerActions {
+                     qr.print();
+                     let qrMessage = '';
+                     if (!options.devClient) {
+-                        qrMessage = `Scan the QR code above to open in ${(0, _chalk().default)`{bold Expo Go}`}.`;
++                        qrMessage = 'Scan the QR code above with Camera app';
+                     } else {
+                         qrMessage = (0, _chalk().default)`Scan the QR code above to open in a {bold development build}.`;
+                         qrMessage += ` (${(0, _link.learnMore)('https://expo.fyi/start')})`;
+@@ -172,16 +172,6 @@ class DevServerManagerActions {
+                 }
+             }
+         }
+-        if (this.options.platforms?.includes('web')) {
+-            const webDevServer = this.devServerManager.getWebDevServer();
+-            const webUrl = webDevServer?.getDevServerUrl({
+-                hostType: 'localhost'
+-            });
+-            if (webUrl) {
+-                _log.log((0, _commandsTable.printItem)((0, _chalk().default)`Web: {underline ${webUrl}}`));
+-                rows--;
+-            }
+-        }
+         rows -= await printDevToolsPluginCliBannersAsync(this.devServerManager);
+         const dependencyCheckLines = (0, _checkDependenciesOnStart.getDependencyCheckMessage)(options.dependencyCheckRef?.result);
+         rows -= dependencyCheckLines.length;
+diff --git a/build/src/start/server/BundlerDevServer.js b/build/src/start/server/BundlerDevServer.js
+index 02ad12e..3170d96 100644
+--- a/build/src/start/server/BundlerDevServer.js
++++ b/build/src/start/server/BundlerDevServer.js
+@@ -347,7 +347,7 @@ class BundlerDevServer {
+         return this.resolvedPort;
+     }
+     getNativeRuntimeUrl(opts = {}) {
+-        return this.isDevClient ? this.getUrlCreator().constructDevClientUrl(opts) ?? this.getDevServerUrl() : this.getUrlCreator().constructExpoGoUrl(opts);
++        return this.isDevClient ? this.getUrlCreator().constructDevClientUrl(opts) ?? this.getDevServerUrl() : this.getUrlCreator().constructExpoGoUrl(opts, 'vibecode');
+     }
+     /** Get the URL for the running instance of the dev server. */ getDevServerUrl(options = {}) {
+         const instance = this.getInstance();
+diff --git a/build/src/start/server/metro/MetroBundlerDevServer.js b/build/src/start/server/metro/MetroBundlerDevServer.js
+index 4ff8b9a..117c376 100644
+--- a/build/src/start/server/metro/MetroBundlerDevServer.js
++++ b/build/src/start/server/metro/MetroBundlerDevServer.js
+@@ -951,7 +951,6 @@ class MetroBundlerDevServer extends _BundlerDevServer.BundlerDevServer {
+         };
+         this.instanceMetroOptions = instanceMetroOptions;
+         const parsedOptions = {
+-            host: options.location.hostType === 'localhost' ? '127.0.0.1' : undefined,
+             port: this.getPort(),
+             maxWorkers: options.maxWorkers,
+             resetCache: options.resetDevServer

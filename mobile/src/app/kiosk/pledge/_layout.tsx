@@ -4,7 +4,7 @@ import { Stack } from 'expo-router';
 export default function PledgeLayout() {
   return (
     <View style={{ flex: 1, backgroundColor: '#000000' }}>
-      <StatusBar barStyle="light-content" backgroundColor="#000000" />
+      <StatusBar barStyle="light-content" />
 
       <Stack
         screenOptions={{

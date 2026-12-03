@@ -127,7 +127,7 @@ export default function KioskLayout() {
         return false;
       }}
     >
-      <StatusBar barStyle="light-content" backgroundColor="#000000" />
+      <StatusBar barStyle="light-content" />
 
       {/* Hidden press-and-hold trigger in top-right corner (staff only) */}
       <Pressable

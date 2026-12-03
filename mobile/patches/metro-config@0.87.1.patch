@@ -1,0 +1,10 @@
+diff --git a/src/index.js b/src/index.js
+index 20bbf102cda9eec17106336757e18d2cde5cb119..e27aa12ec8695bc44d4effa3a2fc58e4d2e9e40c 100644
+--- a/src/index.js
++++ b/src/index.js
+@@ -3,4 +3,4 @@
+ try {
+   require("metro-babel-register").unstable_registerForMetroMonorepo();
+ } catch {}
+-module.exports = require("./index.flow");
++module.exports = require("./index.flow.js");

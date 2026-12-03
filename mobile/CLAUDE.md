@@ -1,5 +1,5 @@
 <stack>
-  Expo SDK 54, React Native 0.81.5, bun (not npm).
+  Expo SDK 58, React Native 0.88.1, bun (not npm).
   React Query for server/async state.
   NativeWind + Tailwind v3 for styling.
   react-native-reanimated v4 for animations (preferred over Animated from react-native).

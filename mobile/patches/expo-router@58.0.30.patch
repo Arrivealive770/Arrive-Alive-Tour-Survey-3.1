@@ -1,0 +1,50 @@
+diff --git a/build/react-navigation/bottom-tabs/types.d.ts b/build/react-navigation/bottom-tabs/types.d.ts
+index fe3b30a..79f4d07 100644
+--- a/build/react-navigation/bottom-tabs/types.d.ts
++++ b/build/react-navigation/bottom-tabs/types.d.ts
+@@ -3,7 +3,7 @@ import type { Animated, ColorValue, GestureResponderEvent, StyleProp, TextStyle,
+ import type { EdgeInsets } from 'react-native-safe-area-context';
+ import type { NavigatorArgs } from 'standard-navigation';
+ import type { HeaderOptions, PlatformPressable } from '../elements';
+-import type { Descriptor, DescriptorRouteProp, NavigationProp, ParamListBase, RouteProp, TabActionHelpers, TabNavigationState, Theme } from '../native';
++import type { Descriptor, DescriptorRouteProp, NavigationHelpers, NavigationProp, ParamListBase, RouteProp, TabActionHelpers, TabNavigationState, Theme } from '../native';
+ export type Layout = {
+     width: number;
+     height: number;
+@@ -333,6 +333,7 @@ export type BottomTabHeaderProps = {
+ };
+ export type BottomTabBarProps = {
+     state: BottomTabViewState;
++    navigation: NavigationHelpers<ParamListBase, BottomTabNavigationEventMap>;
+     descriptors: BottomTabDescriptorMap;
+     emitter: BottomTabEmitter;
+     navigateToTab: (routeKey: string) => void;
+diff --git a/build/react-navigation/bottom-tabs/views/BottomTabView.js b/build/react-navigation/bottom-tabs/views/BottomTabView.js
+index 4c4041f..aaab297 100644
+--- a/build/react-navigation/bottom-tabs/views/BottomTabView.js
++++ b/build/react-navigation/bottom-tabs/views/BottomTabView.js
+@@ -38,6 +38,7 @@ function _reactnativesafeareacontext() {
+     return data;
+ }
+ const _elements = require("../../elements");
++const _NavigationHelpersContext = require("../../core/NavigationHelpersContext");
+ const _TransitionPresets = require("../TransitionConfigs/TransitionPresets");
+ const _BottomTabBarHeightCallbackContext = require("../utils/BottomTabBarHeightCallbackContext");
+ const _BottomTabBarHeightContext = require("../utils/BottomTabBarHeightContext");
+@@ -114,6 +115,8 @@ const renderTabBarDefault = (props)=>/*#__PURE__*/ (0, _jsxruntime().jsx)(_Botto
+     });
+ function BottomTabView(props) {
+     const { tabBar = renderTabBarDefault, state, descriptors, emitter, navigateToTab, popNestedStackToTop, safeAreaInsets, detachInactiveScreens = _reactnative().Platform.OS === 'web' || _reactnative().Platform.OS === 'android' || _reactnative().Platform.OS === 'ios' } = props;
++    // React Navigation 7 custom tab bars call props.navigation.emit/navigate/dispatch; NavigationContent provides these helpers.
++    const navigation = _react().useContext(_NavigationHelpersContext.NavigationHelpersContext);
+     const focusedRouteKey = state.routes[state.index].key;
+     const previousRouteKeyRef = _react().useRef(focusedRouteKey);
+     const tabAnims = (0, _useAnimatedHashMap.useAnimatedHashMap)(state);
+@@ -208,6 +211,7 @@ function BottomTabView(props) {
+         return /*#__PURE__*/ (0, _jsxruntime().jsx)(_reactnativesafeareacontext().SafeAreaInsetsContext.Consumer, {
+             children: (insets)=>tabBar({
+                     state,
++                    navigation,
+                     descriptors,
+                     emitter,
+                     navigateToTab,

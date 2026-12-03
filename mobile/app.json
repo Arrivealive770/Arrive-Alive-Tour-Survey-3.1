@@ -7,13 +7,11 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": true,
     "icon": "./assets/icon.png",
     "ios": {
       "supportsTablet": true
     },
     "android": {
-      "edgeToEdgeEnabled": true,
       "package": "com.arrivealive.survey",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",

@@ -1,0 +1,17 @@
+diff --git a/android/CMakeLists.txt b/android/CMakeLists.txt
+--- a/android/CMakeLists.txt
++++ b/android/CMakeLists.txt
+@@ -91,6 +91,10 @@ add_library(
+         ${BACKEND_SOURCES}
+ )
+-
+-
+-
++
++if("$ENV{EAS_BUILD}" STREQUAL "true")
++    set_property(GLOBAL APPEND PROPERTY JOB_POOLS skia_compile=2)
++    set_property(TARGET ${PACKAGE_NAME} PROPERTY JOB_POOL_COMPILE skia_compile)
++endif()
++
++
+ target_include_directories(
