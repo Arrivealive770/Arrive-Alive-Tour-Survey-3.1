@@ -35,7 +35,7 @@
         "@shopify/flash-list": "2.3.2",
         "@shopify/react-native-skia": "2.14.0",
         "@tanstack/react-query": "5.90.2",
-        "@vibecodeapp/sdk": "0.4.20",
+        "@vibecodeapp/sdk": "^0.4.21",
         "burnt": "0.13.0",
         "clsx": "2.1.1",
         "date-fns": "4.1.0",
@@ -1003,7 +1003,7 @@
 
     "@unrs/resolver-binding-win32-x64-msvc": ["@unrs/resolver-binding-win32-x64-msvc@1.11.1", "", { "os": "win32", "cpu": "x64" }, "sha512-lrW200hZdbfRtztbygyaq/6jP6AKE8qQN2KvPcJ+x7wiD038YtnYtZ82IMNJ69GJibV7bwL3y9FgK+5w/pYt6g=="],
 
-    "@vibecodeapp/sdk": ["@vibecodeapp/sdk@0.4.20", "", { "dependencies": { "@blazejkustra/react-native-alert": "^1.1.1", "@react-google-maps/api": "^2.12.0", "@renoun/screenshot": "^0.1.0", "@stardazed/streams-text-encoding": "^1.0.2", "assert": "^2.1.0", "cosmiconfig": "^8.3.6", "p-limit": "^3.1.0", "react-native-svg-transformer": "^1.5.1", "supercluster": "^7.1.5" }, "peerDependencies": { "expo-status-bar": "*", "react": "*", "react-native": "*", "react-native-safe-area-context": "*", "react-native-web": "*" }, "optionalPeers": ["react-native-web"] }, "sha512-wODYTflfoof/UJjWuOWI4eqXetzao72M1Z8Mf3YGt4rvo3B8+DKw0+KX5YDla29SvA0+nElYrPHIOmfk4w7Jrw=="],
+    "@vibecodeapp/sdk": ["@vibecodeapp/sdk@0.4.21", "", { "dependencies": { "@blazejkustra/react-native-alert": "^1.1.1", "@react-google-maps/api": "^2.12.0", "@renoun/screenshot": "^0.1.0", "@stardazed/streams-text-encoding": "^1.0.2", "assert": "^2.1.0", "cosmiconfig": "^8.3.6", "p-limit": "^3.1.0", "react-native-svg-transformer": "^1.5.1", "supercluster": "^7.1.5" }, "peerDependencies": { "expo-status-bar": "*", "react": "*", "react-native": "*", "react-native-safe-area-context": "*", "react-native-web": "*" }, "optionalPeers": ["react-native-web"] }, "sha512-D9nRaC08RJzxhN2NFA8Kzzr7i0R+SHoW7PEhTWJd1IRBqL0am7CQZxyK/sd6V5uHsxitUZWd6wrIFqim3Z+F7w=="],
 
     "@vibrant/color": ["@vibrant/color@4.0.0", "", {}, "sha512-S9ItdqS1135wTXoIIqAJu8df9dqlOo6Boc5Y4MGsBTu9UmUOvOwfj5b4Ga6S5yrLAKmKYIactkz7zYJdMddkig=="],
 
