@@ -1,4 +1,5 @@
 import "./global.css";
+import "./src/lib/animated-class-names";
 import { AppRegistry, LogBox } from "react-native";
 
 /**
