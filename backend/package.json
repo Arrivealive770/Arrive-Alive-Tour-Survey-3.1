@@ -23,7 +23,7 @@
     "@prisma/client": "6",
     "@sendgrid/mail": "^8.1.6",
     "@vibecodeapp/backend-sdk": "^1.0.1",
-    "@vibecodeapp/cloud-studio": "^0.2.6",
+    "@vibecodeapp/cloud-studio": "^0.2.7",
     "@vibecodeapp/proxy": "^2.0.9",
     "better-auth": "^1.7.1",
     "does": "^0.0.11",
