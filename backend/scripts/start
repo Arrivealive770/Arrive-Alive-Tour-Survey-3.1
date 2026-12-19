@@ -52,6 +52,8 @@ fi
 # Install dependencies
 if [[ -f "${RELEASE_ROOT}/.vibecode-prepared" ]]; then
   echo "scripts/start: skipping bun install, .vibecode-prepared is present"
+elif [[ "${VIBECODE_DEPS_INSTALLED:-}" == "1" ]]; then
+  echo "scripts/start: skipping bun install, VIBECODE_DEPS_INSTALLED is set"
 else
   echo "Installing dependencies..."
   bun install
