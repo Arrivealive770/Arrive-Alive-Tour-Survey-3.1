@@ -121,9 +121,9 @@ app.on(["GET", "POST"], "/api/auth/*", (c) => auth.handler(c.req.raw));
 /**
  * Health check.
  *
- * Also reports which commit is running. "I pulled but nothing changed" is
- * otherwise indistinguishable from "the fix does not work", and telling those
- * two apart over the phone cost a working afternoon once already.
+ * Also reports which commit is running. Otherwise "I pulled but nothing
+ * changed" and "the fix does not work" look identical, and telling those two
+ * apart over the phone cost a working afternoon once already.
  */
 app.get("/health", (c) =>
   c.json({

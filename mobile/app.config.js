@@ -11,9 +11,15 @@
 // update system inside it — which looks fine right up until an OTA push
 // reaches nothing.
 //
-// `appVersion` policy means an update only reaches builds with a matching
-// `version` in app.json (currently 1.0.0). Bumping that version cuts every
-// installed tablet off from future updates until they get a new APK.
+// An update only reaches tablets whose APK has the same `runtimeVersion`. It is
+// made of two parts, e.g. "1.0.0-sdk58":
+//
+//   - `version` in app.json. Bumping it cuts every installed tablet off from
+//     future updates until they get a new APK, so leave it alone.
+//   - The Expo SDK. An APK contains one SDK's native code, and an update built
+//     with another SDK crashes on it. With only the version in here, the first
+//     publish after the upgrade from SDK 54 to 58 would have been accepted by
+//     every tablet in the field, because both say 1.0.0.
 
 //
 // Test app: builds with APP_VARIANT=testing (the `testing` profile in
@@ -23,6 +29,7 @@
 // tried out there reaches a field tablet or the real survey data.
 
 const PROJECT_ID = '88345668-4646-4476-a710-363f23c94eed';
+const EXPO_SDK = require('expo/package.json').version.split('.')[0];
 const IS_TESTING = process.env.APP_VARIANT === 'testing';
 
 module.exports = ({ config }) => ({
@@ -46,9 +53,7 @@ module.exports = ({ config }) => ({
     ...config.updates,
     url: `https://u.expo.dev/${PROJECT_ID}`,
   },
-  runtimeVersion: {
-    policy: 'appVersion',
-  },
+  runtimeVersion: `${config.version}-sdk${EXPO_SDK}`,
 });
 
 // Added by the Vibecode Expo SDK 58 upgrade: keeps the SDK 58 config rules applied. Do not remove.

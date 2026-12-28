@@ -375,6 +375,7 @@ What you might see:
 |---|---|
 | Emails are switched off on this server | Your `.env` file has no Resend key, or Windows saved it as `.env.txt`. Go back to step 4. |
 | A key is set, but sending was not started | You added the key after starting the server. Restart it (step 5). |
+| Emails can't go out right now | The box says why. Once that's sorted out, everything waiting goes out by itself. |
 | Emails are switched on | Press **Send Test**. If the test says it did not send, the message underneath is Resend's own wording — send me that line. |
 | The server is NOT using the key in your settings file | Read the rest of that red box — it names the cause. Either the server wasn't restarted after you saved the file, or a Windows environment variable of the same name is overriding it. |
 | There is an extra settings file: `.env.txt` | Notepad saved your edit to the wrong file. Restart the server and it renames it for you (step 5). |
@@ -410,9 +411,14 @@ is not the problem — something is stopping your edit from reaching the server,
 and the red box says which of the two causes it is. Correcting the key again
 won't help until that's dealt with.
 
-Nothing is ever lost while email is off. Pledges keep queueing, and the moment
-a working key is in place and the server is restarted, everything waiting goes
-out on its own.
+Nothing is lost while email is off or Resend can't be reached. Pledges keep
+queueing, and everything waiting goes out on its own once sending works again.
+There is one deadline: 24 hours after an event is ended its guests' addresses
+are erased, sent or not.
+
+**Resend's free plan stops at 100 emails a day.** The rest wait for the limit to
+reset at midnight UTC, so a busy event can run into that deadline. A paid plan
+has no daily limit.
 
 Once the test email arrives, send yourself one real pledge from a tablet and
 check the email arrives **and that the photo shows up in it**. If the email
@@ -455,7 +461,8 @@ Worth knowing:
   shows how many were delivered, how many are waiting, and how many failed with
   the reason. A tablet saying "Sent!" is not proof — this tab is. Worth a glance
   after the first event of a tour, and any time somebody says they never got
-  their photo.
+  their photo. An address a guest mistyped is listed there as failed and never
+  holds up anybody else's.
 - **Photo overlays are per event.** Upload artwork on the **Overlays** tab, then
   pick it in the event. The Events table has an **Overlay** column showing which
   frame each event will really use — check it there rather than trusting the
@@ -698,6 +705,12 @@ before that has no update system inside it and will never receive a push — tho
 tablets need one final APK install first. There is no way around that, and no
 warning if you skip it: the publish will report success and reach nobody.
 
+**The same goes for every Expo SDK upgrade.** An update built with a newer SDK
+would crash an older APK, so tablets refuse it and keep running what they have.
+The app moved from SDK 54 to SDK 58 on 3 Dec 2026: tablets with an older APK go
+on working as they are, but need a new APK before they can take app updates
+again. Server updates still reach them as usual.
+
 **Publishing an update:** run `.\desktop\update-all.ps1`. It does this and the
 server restart together, and it sets the server address for you — which the
 by-hand version below does not do on its own.
@@ -723,8 +736,10 @@ went out with the rollback to the last working version, so two reopens is
 how it works on every tablet.)
 
 **Checking a tablet actually took it.** At the bottom of the menu screen
-there's a small grey line like `v1.0.0 · 3f9a2c1 · preview`. The middle part
-is the update it's running — compare it to the code the publish printed.
+there's a small grey line like `v1.0.0-sdk58 · 3f9a2c1 · preview`. The middle
+part is the update it's running — compare it to the code the publish printed. A
+line that starts `v1.0.0 ·`, with no `-sdk` part, is an APK from before the SDK
+upgrade.
 `built-in` means the tablet is still on the bundle that shipped inside the
 APK and has never taken an update.
 
@@ -777,6 +792,28 @@ every 15 seconds and never give up.
 **Don't Reset Device or uninstall the app while things are waiting.** A reset
 needs the server to set the device up again, and an uninstall deletes
 anything not yet sent.
+
+### One tablet says "Could Not Send" and its count won't go down
+
+If the other tablets send fine, the connection is fine: that tablet is holding
+something the server wouldn't take, and everything behind it is stuck too.
+
+**Don't purge, reset or uninstall the app on that tablet.** What is waiting
+exists nowhere else.
+
+Update the server (`update-all.bat`). Since 28 Dec 2026 it accepts everything a
+tablet can be holding, one item at a time: a mistyped email address, surveys and
+pledges for an event that has since been deleted, or a tablet it has lost track
+of. Then leave the tablet open on its menu with Tailscale on. It retries every 15
+seconds by itself, and the count should start falling within a minute.
+
+Surveys for a deleted event are filed under **No Event** on the admin site, and
+can be moved to the right one there. Pledge emails that had been stuck go out as
+they arrive, however old they are.
+
+If the count still doesn't move, read out the line at the bottom of the tablet's
+menu ("Saved on this device, waiting to send: …"). It says whether surveys,
+pledges or photos are stuck.
 
 ---
 

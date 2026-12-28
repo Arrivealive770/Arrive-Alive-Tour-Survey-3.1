@@ -431,6 +431,9 @@ else {
       Write-Host ""
       Write-Host "   Tablets should show this code:  $stamp" -ForegroundColor Yellow
       Write-Note "It's the small grey line at the bottom of the tablet's menu screen."
+      if ($entry.runtimeVersion) {
+        Write-Note "Only tablets where that line starts with v$($entry.runtimeVersion) can take it. Others need a new APK first."
+      }
       $results["Tablets"] = "published - tablets should show $stamp"
     }
     else {

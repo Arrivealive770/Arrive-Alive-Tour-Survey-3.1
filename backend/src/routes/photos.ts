@@ -7,9 +7,10 @@ import { existsSync } from "fs";
 import { join } from "path";
 import { randomUUID } from "crypto";
 import sharp from "sharp";
+import { unknownEventMayStillArrive } from "../lib/device-intake";
 import { getDeletablePhoneOriginals } from "../lib/photo-cleanup";
 import { deleteFromRemoteStorage, purgeEventPhotos } from "../lib/pledge-privacy";
-import { storeFile, publicUrlFor } from "../lib/file-storage";
+import { loadImage, storeFile, publicUrlFor } from "../lib/file-storage";
 import { compositePhoto } from "../lib/overlay-frame";
 import {
   loadOverlayBuffer,
@@ -103,24 +104,19 @@ photosRouter.post("/upload", async (c) => {
       }
     }
 
-    // Verify team exists
-    const team = await prisma.team.findUnique({
-      where: { id: teamId },
-    });
-
-    if (!team) {
-      console.log("[PhotoUpload] Team not found:", teamId);
-      return c.json({ error: { message: "Team not found", code: "TEAM_NOT_FOUND" } }, 404);
-    }
-
-    // Verify event exists
     const event = await prisma.event.findUnique({
       where: { id: eventId },
     });
 
     if (!event) {
       console.log("[PhotoUpload] Event not found:", eventId);
-      return c.json({ error: { message: "Event not found", code: "EVENT_NOT_FOUND" } }, 404);
+      if (await unknownEventMayStillArrive()) {
+        return c.json({ error: { message: "Event not found", code: "EVENT_NOT_FOUND" } }, 404);
+      }
+      // The event was deleted in the office, so no tablet can offer this photo
+      // any more. Tell the device it is dealt with. Refused, it stays at the
+      // front of the queue, and ten like it stop every later photo.
+      return c.json({ data: { success: true, localId, remoteUrl: "deleted" } });
     }
 
     // Generate unique filename - handle cases where file.name might be undefined (React Native)
@@ -203,7 +199,7 @@ photosRouter.post("/upload", async (c) => {
     const photo = await prisma.photo.create({
       data: {
         localId: localId || randomUUID(),
-        teamId,
+        teamId: event.teamId,
         eventId,
         storageKey: filename,
         // Absolute: the tablets render this straight into an <Image>, which
@@ -300,17 +296,18 @@ photosRouter.post(
       artwork = resolved;
     }
 
+    let photoBuffer: Buffer;
     try {
-      // Fetch the original photo
-      const photoResponse = await fetch(photoUrl);
-      if (!photoResponse.ok) {
-        return c.json(
-          { error: { message: "Failed to fetch photo", code: "PHOTO_FETCH_FAILED" } },
-          400
-        );
-      }
-      const photoBuffer = Buffer.from(await photoResponse.arrayBuffer());
+      photoBuffer = (await loadImage(photoUrl)).buffer;
+    } catch (error) {
+      console.error(`[Composite] Could not read photo ${photoUrl}:`, error);
+      return c.json(
+        { error: { message: "Failed to fetch photo", code: "PHOTO_FETCH_FAILED" } },
+        400
+      );
+    }
 
+    try {
       // Fetch the overlay image
       const overlayBuffer = await loadOverlayBuffer(artwork);
 
@@ -609,6 +606,14 @@ photosRouter.put("/:id/release", async (c) => {
 });
 
 // PUT /api/photos/:id/process { finishedPhotoUrl? } : selected -> processing
+//
+// Also accepted when a first attempt left the photo in another state. When a
+// send fails the tablet hands the photo back (/release) and shows "Please try
+// again", and trying again starts here with the photo no longer "selected". So
+// insisting on "selected" made every second attempt fail too, however briefly
+// the first problem lasted. "available" means nobody else has it.
+const PROCESSABLE = new Set(["available", "selected", "processing", "sent"]);
+
 const processSchema = z.object({
   finishedPhotoUrl: z.string().url().optional(),
 });
@@ -622,11 +627,11 @@ photosRouter.put("/:id/process", zValidator("json", processSchema), async (c) =>
     return c.json({ error: { message: "Photo not found", code: "NOT_FOUND" } }, 404);
   }
 
-  if (existing.status !== "selected") {
+  if (!PROCESSABLE.has(existing.status)) {
     return c.json(
       {
         error: {
-          message: `Cannot process a photo in status "${existing.status}" (must be "selected")`,
+          message: `Cannot process a photo in status "${existing.status}"`,
           code: "INVALID_TRANSITION",
         },
       },
@@ -658,6 +663,13 @@ photosRouter.put("/:id/sent", zValidator("json", sentSchema), async (c) => {
   const existing = await prisma.photo.findUnique({ where: { id } });
   if (!existing) {
     return c.json({ error: { message: "Photo not found", code: "NOT_FOUND" } }, 404);
+  }
+
+  // Already done. The email can be delivered, and the photo erased, before the
+  // tablet gets round to reporting this; an error here told the guest their
+  // pledge had failed.
+  if (existing.status === "sent" || existing.status === "deleted") {
+    return c.json({ data: existing });
   }
 
   if (existing.status !== "processing") {

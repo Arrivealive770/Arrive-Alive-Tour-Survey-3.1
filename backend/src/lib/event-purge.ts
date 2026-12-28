@@ -1,5 +1,9 @@
 import { prisma } from "../prisma";
-import { purgeEventParticipantData, type EventPurgeResult } from "./pledge-privacy";
+import {
+  purgeEventParticipantData,
+  purgeLatePledges,
+  type EventPurgeResult,
+} from "./pledge-privacy";
 import { describeEventReadiness, RUN_LONG_GRACE_MS } from "./event-readiness";
 import { holdBackgroundCleanup } from "./failover/status";
 
@@ -26,6 +30,13 @@ import { holdBackgroundCleanup } from "./failover/status";
  */
 
 const CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+
+/**
+ * How long a pledge that turns up after its event was purged may wait to be
+ * emailed. Longer than the event's own 24 hours: a backlog can take days to go
+ * out on an email plan with a daily limit.
+ */
+const LATE_PLEDGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 class EventPurgeScheduler {
   private intervalId: ReturnType<typeof setInterval> | null = null;
@@ -72,6 +83,14 @@ class EventPurgeScheduler {
 
     try {
       const now = new Date();
+
+      const latePledges = await purgeLatePledges(new Date(now.getTime() - LATE_PLEDGE_MS));
+      if (latePledges > 0) {
+        console.log(
+          `[EventPurge] Deleted ${latePledges} pledge(s) that arrived after their event was ` +
+            `purged and could not be emailed within a week`
+        );
+      }
 
       // Either kind of "over": somebody ended it, or it was left open long
       // enough past its scheduled end that it is plainly not still running.

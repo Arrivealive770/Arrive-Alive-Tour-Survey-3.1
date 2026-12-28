@@ -1,8 +1,6 @@
-import { readFile } from "fs/promises";
-import { join } from "path";
 import sharp from "sharp";
 import { prisma } from "../prisma";
-import { storedFilenameFor } from "./file-storage";
+import { loadImage } from "./file-storage";
 import {
   detectFrameWindow,
   resolveMode,
@@ -54,8 +52,6 @@ interface OverlayRow {
   windowH: number | null;
 }
 
-const UPLOADS_DIR = join(process.cwd(), "uploads");
-
 // Resolving an overlay means decoding it (to tell a transparent overlay from a
 // polaroid frame, and to find the window). The phones ask for this on every
 // camera screen, so the answer is remembered per overlay row.
@@ -65,33 +61,13 @@ export function forgetResolvedOverlay(overlayId: string): void {
   resolvedCache.delete(overlayId);
 }
 
-/**
- * Read overlay bytes. Files we stored ourselves are read straight off disk —
- * the server asking itself over HTTP for its own file is a needless round trip
- * and fails whenever BACKEND_URL is not reachable from the machine itself.
- */
+/** Read overlay bytes. */
 export async function loadOverlayBuffer(artwork: {
   url: string;
   isStandard: boolean;
 }): Promise<Buffer> {
   if (artwork.isStandard) return getStandardOverlayBuffer();
-
-  const filename = artwork.url.includes("/uploads/")
-    ? storedFilenameFor(artwork.url)
-    : null;
-  if (filename) {
-    try {
-      return await readFile(join(UPLOADS_DIR, filename));
-    } catch {
-      // Fall through to the network path below.
-    }
-  }
-
-  const response = await fetch(artwork.url);
-  if (!response.ok) {
-    throw new Error(`Failed to fetch overlay (${response.status})`);
-  }
-  return Buffer.from(await response.arrayBuffer());
+  return (await loadImage(artwork.url)).buffer;
 }
 
 /** The built-in frame, used whenever an event has no artwork of its own. */

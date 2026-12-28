@@ -15,15 +15,10 @@ import { useSyncStore } from '@/lib/state/sync-store';
 import { useDeviceStore } from '@/lib/state/device-store';
 import { useDatabase } from '@/providers/DatabaseProvider';
 import { api } from '@/lib/api/api';
+import { cleanEmailAddress, isCompleteEmailAddress } from '@/lib/email-address';
 import type { CompositePhotoResponse, Photo } from '@/lib/api/types';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
-
-// Simple email validation
-function isValidEmail(email: string): boolean {
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  return emailRegex.test(email);
-}
 
 export default function EmailScreen() {
   const router = useRouter();
@@ -32,7 +27,8 @@ export default function EmailScreen() {
   const { db } = useDatabase();
 
   const [email, setEmail] = useState('');
-  const [isValid, setIsValid] = useState(false);
+  const address = cleanEmailAddress(email); // What is saved and sent to
+  const isValid = isCompleteEmailAddress(address);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -50,7 +46,6 @@ export default function EmailScreen() {
 
   const handleEmailChange = useCallback((text: string) => {
     setEmail(text.toLowerCase());
-    setIsValid(isValidEmail(text));
   }, []);
 
   /**
@@ -110,7 +105,7 @@ export default function EmailScreen() {
     // No photo selected (skipped or no photos): just queue the email pledge.
     if (!selectedPhotoId) {
       try {
-        await queuePledgeLocally(email, null);
+        await queuePledgeLocally(address, null);
         router.push('/kiosk/pledge/thank-you' as any);
       } catch (e) {
         console.error('[EmailScreen] Failed to save pledge:', e);
@@ -141,13 +136,19 @@ export default function EmailScreen() {
       }
 
       // 3. Create the pledge (queued -> sync sends the email with the finished photo).
-      await queuePledgeLocally(email, finishedUrl);
+      await queuePledgeLocally(address, finishedUrl);
 
       // 4. Mark the photo sent, then deleted (propagates cleanup to phone + tablets).
-      await api.put<Photo>(`/api/photos/${selectedPhotoId}/sent`, {
-        finishedPhotoUrl: finishedUrl,
-      });
-      await api.put<Photo>(`/api/photos/${selectedPhotoId}/delete`, {});
+      // The pledge is saved by now and will be emailed. If this part fails, asking
+      // the guest to try again would only email them twice.
+      try {
+        await api.put<Photo>(`/api/photos/${selectedPhotoId}/sent`, {
+          finishedPhotoUrl: finishedUrl,
+        });
+        await api.put<Photo>(`/api/photos/${selectedPhotoId}/delete`, {});
+      } catch (tidyError) {
+        console.error('[EmailScreen] Pledge saved, but its photo was not cleared:', tidyError);
+      }
 
       router.push('/kiosk/pledge/thank-you' as any);
     } catch (e) {
@@ -164,7 +165,7 @@ export default function EmailScreen() {
   }, [
     isValid,
     isSubmitting,
-    email,
+    address,
     selectedPhotoId,
     selectedPhotoOriginalUrl,
     finishedPhotoUrl,

@@ -7,6 +7,8 @@ import type { SurveyQueueItem, PledgeQueueItem, PhotoQueueItem } from '@/lib/db/
  */
 export interface SyncResult {
   status: 'success' | 'partial' | 'error' | 'skipped';
+  /** Why nothing was tried, when status is 'skipped'. */
+  skippedBecause?: 'offline' | 'busy' | 'starting';
   surveys?: { synced: number; failed: number };
   pledges?: { synced: number; failed: number };
   photos?: { synced: number; failed: number };

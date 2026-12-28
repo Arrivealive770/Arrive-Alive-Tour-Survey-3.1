@@ -24,6 +24,7 @@ import { useDeviceStore } from '@/lib/state/device-store';
 import { useSyncStore } from '@/lib/state/sync-store';
 import { getDatabase } from '@/lib/db/database';
 import { getSyncService } from '@/lib/services/sync-service';
+import { describeSendResult } from '@/lib/services/send-result';
 import { cn } from '@/lib/cn';
 
 // App version info
@@ -89,27 +90,11 @@ export default function SettingsScreen() {
   const handleSendNow = async () => {
     if (isSendingNow) return;
     setIsSendingNow(true);
+    const startedAt = new Date().toISOString();
     try {
       const result = await getSyncService().forceSync();
-      if (result.status === 'skipped') {
-        Alert.alert(
-          'No Connection',
-          'This device is offline right now. Photos are saved and will send automatically once it reconnects.'
-        );
-      } else if (result.status === 'error') {
-        Alert.alert(
-          'Could Not Send',
-          'Something went wrong sending. Photos are saved and will keep retrying automatically.'
-        );
-      } else {
-        const sentPhotos = result.photos?.synced ?? 0;
-        Alert.alert(
-          'Sent',
-          sentPhotos > 0
-            ? `${sentPhotos} photo${sentPhotos === 1 ? '' : 's'} sent. They should appear on the tablets within a few seconds.`
-            : 'Everything on this device is already sent.'
-        );
-      }
+      const { title, message } = describeSendResult(result, startedAt);
+      Alert.alert(title, message);
     } finally {
       setIsSendingNow(false);
     }

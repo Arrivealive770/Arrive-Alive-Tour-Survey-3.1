@@ -4447,6 +4447,11 @@ adminPortalRouter.get("/", (c) => {
               'Try the computer on a different network (a phone hotspot is the quickest test). ' +
               'If that works, api.resend.com needs to be allowed through whatever is filtering the first network.';
           }
+          if (/quota/i.test(text)) {
+            return 'This ' + provider + ' account has reached its sending limit' +
+              (provider === 'Resend' ? ' (100 emails a day on the free plan)' : '') + '. ' +
+              'Waiting emails go out by themselves when the limit resets, or straight away on a bigger plan.';
+          }
           if (/HTTP 401|unauthorized|invalid api key|API key is invalid|authorization grant is invalid/i.test(text)) {
             return provider + ' is refusing the key on this server. Keys are shown only once when you create them, ' +
               'so a key that was half-copied, later deleted, or belongs to a different account looks exactly like this. ' +
@@ -4466,7 +4471,7 @@ adminPortalRouter.get("/", (c) => {
           if (/HTTP 429|rate limit|too many/i.test(text)) {
             return provider + ' is rate-limiting this account — too many emails too quickly. Wait a minute and try again.';
           }
-          if (/fetch failed|ENOTFOUND|ETIMEDOUT|network/i.test(text)) {
+          if (/^Could not reach|fetch failed|ENOTFOUND|ETIMEDOUT|network/i.test(text)) {
             return 'The server could not reach ' + provider + ' at all. Check the desktop has internet.';
           }
           return null;
@@ -4555,7 +4560,7 @@ adminPortalRouter.get("/", (c) => {
 
           if (!html) {
             html = '<p style="color: #888; font-size: 13px; margin-bottom: 16px;">' +
-              'This is the key from ' + escapeHtml(f.path) + ', so the file and the server agree.</p>';
+              'This is the key in ' + escapeHtml(f.path) + ', so the file and the server agree.</p>';
           }
           return html;
         }
@@ -4595,6 +4600,16 @@ adminPortalRouter.get("/", (c) => {
                 '<strong style="color: #ffc107;">A key is set, but sending was not started.</strong>' +
                 '<p style="color: #ccc; margin: 8px 0 0;">The key was added after the server started. Restart the server to begin sending.</p>' +
                 '</div>';
+            } else if (s.sendingProblem) {
+              const raw = s.sendingProblem.message;
+              html += '<div style="background: #3a1a1a; border-left: 4px solid #dc3545; padding: 16px; border-radius: 6px; margin-bottom: 16px;">' +
+                '<strong style="color: #ff6b6b;">Emails can&#39;t go out right now.</strong>' +
+                '<p style="color: #ccc; margin: 8px 0 0;">' + escapeHtml(explainEmailError(raw) || raw) + '</p>' +
+                '<p style="color: #ccc; margin: 8px 0 0;">Everything waiting below goes out by itself once this is sorted out. ' +
+                'That has to be within 24 hours of the event being ended, because guests&#39; addresses are erased after that. ' +
+                'Next try ' + formatWhen(s.sendingProblem.nextTryAt) + ', or press Send Test to try now.</p>' +
+                '<p style="color: #888; font-family: monospace; font-size: 12px; margin: 8px 0 0; word-break: break-word;">' +
+                escapeHtml(raw) + '</p></div>';
             } else {
               html += '<div style="background: #1a3a1a; border-left: 4px solid #28a745; padding: 16px; border-radius: 6px; margin-bottom: 16px;">' +
                 '<strong style="color: #4ade80;">Emails are switched on.</strong>' +
@@ -4697,7 +4712,7 @@ adminPortalRouter.get("/", (c) => {
                 'Check Connection again. If it goes green, the original network is the problem and api.resend.com ' +
                 'needs to be allowed through it.</p>' +
                 '<p style="' + mono + '">Replied with HTTP ' + escapeHtml(String(r.status)) +
-                (r.serverHeader ? ' from "' + escapeHtml(r.serverHeader) + '"' : '') +
+                (r.serverHeader ? ' by ' + escapeHtml(r.serverHeader) : '') +
                 '<br>' + escapeHtml(r.bodySnippet || '(empty reply)') + '</p></div>';
             }
 
@@ -4817,7 +4832,7 @@ adminPortalRouter.get("/", (c) => {
                 : '';
               return \`
                 <tr>
-                  <td>\${new Date(item.scheduledAt).toLocaleString()}</td>
+                  <td>\${formatWhen(item.pledge ? item.pledge.createdAt : item.scheduledAt)}</td>
                   <td>\${escapeHtml(item.toEmail || '')}</td>
                   <td>\${escapeHtml(venue || '')}</td>
                   <td>\${badge}</td>

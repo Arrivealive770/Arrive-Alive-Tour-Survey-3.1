@@ -10,7 +10,15 @@
  * build stamp must never be the reason the menu fails to render.
  */
 
-import * as Updates from 'expo-updates';
+// Loaded inside a try because a build can have no update system at all, as
+// Vibecode's preview app does. A plain import failed there and took the whole
+// menu down with it.
+let Updates: typeof import('expo-updates') | null = null;
+try {
+  Updates = require('expo-updates');
+} catch {
+  // This build can't take updates. The stamp says "built-in".
+}
 
 /** Short, readable id for an update — enough to tell two bundles apart. */
 function shortId(id: string | null | undefined): string {
@@ -22,19 +30,19 @@ export function updateStamp(): string {
   const parts: string[] = [];
 
   try {
-    parts.push(`v${Updates.runtimeVersion ?? '1.0.0'}`);
+    parts.push(`v${Updates?.runtimeVersion ?? '1.0.0'}`);
   } catch {
     parts.push('v?');
   }
 
   try {
-    parts.push(Updates.isEmbeddedLaunch ? 'built-in' : shortId(Updates.updateId));
+    parts.push(Updates?.isEmbeddedLaunch ? 'built-in' : shortId(Updates?.updateId));
   } catch {
     parts.push('built-in');
   }
 
   try {
-    if (Updates.channel) parts.push(Updates.channel);
+    if (Updates?.channel) parts.push(Updates.channel);
   } catch {
     // Not fatal — the channel is a nicety.
   }
@@ -45,7 +53,7 @@ export function updateStamp(): string {
 /** True on the test app, so it can't be mistaken for a field tablet. */
 export function isTestingBuild(): boolean {
   try {
-    return Updates.channel === 'testing';
+    return Updates?.channel === 'testing';
   } catch {
     return false;
   }

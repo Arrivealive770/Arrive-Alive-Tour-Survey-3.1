@@ -38,6 +38,7 @@ emailRouter.get("/status", async (c) => {
     data: {
       ...status,
       processorRunning: emailQueueProcessor.running,
+      sendingProblem: emailQueueProcessor.sendingProblem,
       queue: {
         pending: statusCounts["pending"] || 0,
         processing: statusCounts["processing"] || 0,
@@ -77,12 +78,15 @@ emailRouter.post("/test", zValidator("json", testEmailSchema), async (c) => {
     );
   }
 
+  // Sending works, so anything held up by an earlier problem can go now.
+  void emailQueueProcessor.processQueue({ ignorePause: true });
+
   return c.json({ data: { success: true, to } });
 });
 
 // POST /api/email/process - Trigger email queue processing (can be called by cron or manually)
 emailRouter.post("/process", async (c) => {
-  const result = await emailQueueProcessor.processQueue();
+  const result = await emailQueueProcessor.processQueue({ ignorePause: true });
   return c.json({ data: result });
 });
 
@@ -110,41 +114,15 @@ emailRouter.get("/queue", async (c) => {
 
 // POST /api/email/retry-failed - Reset failed emails for retry
 emailRouter.post("/retry-failed", async (c) => {
-  const result = await prisma.emailQueue.updateMany({
-    where: {
-      status: "failed",
-    },
-    data: {
-      status: "pending",
-      attempts: 0,
-      lastError: null,
-    },
-  });
-
-  // Also reset corresponding pledge email statuses
-  const failedEmails = await prisma.emailQueue.findMany({
-    where: { status: "pending", lastError: null },
-    select: { pledgeId: true },
-  });
-
-  const pledgeIds = failedEmails.map((e) => e.pledgeId);
-  if (pledgeIds.length > 0) {
-    await prisma.pledge.updateMany({
-      where: { id: { in: pledgeIds } },
-      data: { emailStatus: "queued", emailError: null },
-    });
-  }
-
-  return c.json({ data: { resetCount: result.count } });
+  const resetCount = await emailQueueProcessor.retryFailed();
+  return c.json({ data: { resetCount } });
 });
 
 // POST /api/email/retry/:id - Retry a specific failed email
 emailRouter.post("/retry/:id", async (c) => {
   const id = c.req.param("id");
-  const result = await emailQueueProcessor.retryEmail(id);
-
-  if (!result.success) {
-    return c.json({ error: { message: result.error || "Retry failed", code: "RETRY_FAILED" } }, 400);
+  if ((await emailQueueProcessor.retryFailed(id)) === 0) {
+    return c.json({ error: { message: "No failed email with that id", code: "RETRY_FAILED" } }, 400);
   }
 
   return c.json({ data: { success: true } });
@@ -164,6 +142,7 @@ emailRouter.get("/queue/items", async (c) => {
         select: {
           id: true,
           email: true,
+          createdAt: true,
           event: {
             select: {
               venueName: true,

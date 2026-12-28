@@ -20,6 +20,7 @@ import type {
 } from './sync-types';
 import { DEFAULT_RETRY_CONFIG } from './sync-types';
 import { getBackendUrl } from '@/lib/api/backend-url';
+import { useServerConnectionStore } from '@/lib/connection/server-connection';
 import {
   getPendingEventCompletionCount,
   sendPendingEventCompletions,
@@ -30,6 +31,7 @@ const BATCH_SIZE = 50;
 // busy event's total so nothing is left behind, but bounded so a huge backlog
 // can't tie the device up indefinitely.
 const MAX_SURVEYS_PER_RUN = 500;
+const MAX_PLEDGES_PER_RUN = 500;
 const PHOTO_BATCH_SIZE = 10;
 // How often to poll the backend for photos that were deleted elsewhere so we
 // can remove the matching local files from this phone / tablet.
@@ -61,6 +63,23 @@ async function fetchWithTimeout(
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/**
+ * Is it worth trying to send?
+ *
+ * `isInternetReachable` is Android's opinion of the internet, not of our
+ * server, and it is wrong in two situations these devices are in: on Wi-Fi that
+ * blocks Google's check, and over a VPN such as Tailscale that doesn't report a
+ * speed. The app asks the server itself every few seconds, so when the server
+ * has answered, that settles it.
+ */
+function canSend(state: NetInfoState): boolean {
+  return (
+    state.isConnected === true &&
+    (state.isInternetReachable !== false ||
+      useServerConnectionStore.getState().status === 'connected')
+  );
 }
 
 class SyncService {
@@ -132,7 +151,7 @@ class SyncService {
    * Handle network state changes
    */
   private handleNetworkChange = (state: NetInfoState): void => {
-    const isOnline = state.isConnected === true && state.isInternetReachable !== false;
+    const isOnline = canSend(state);
 
     console.log('[SyncService] Network state changed:', {
       isConnected: state.isConnected,
@@ -175,7 +194,7 @@ class SyncService {
   async checkConnectivity(): Promise<boolean> {
     try {
       const state = await NetInfo.fetch();
-      const isOnline = state.isConnected === true && state.isInternetReachable !== false;
+      const isOnline = canSend(state);
       useSyncStore.getState().setOnlineStatus(isOnline);
       return isOnline;
     } catch (error) {
@@ -191,20 +210,20 @@ class SyncService {
     // Check if database is initialized first
     if (!isDatabaseInitialized()) {
       console.log('[SyncService] Database not initialized, skipping sync');
-      return { status: 'skipped' };
+      return { status: 'skipped', skippedBecause: 'starting' };
     }
 
     // Prevent concurrent syncs
     if (this.syncInProgress) {
       console.log('[SyncService] Sync already in progress, skipping');
-      return { status: 'skipped' };
+      return { status: 'skipped', skippedBecause: 'busy' };
     }
 
     // Check connectivity first
     const isOnline = await this.checkConnectivity();
     if (!isOnline) {
       console.log('[SyncService] Offline, skipping sync');
-      return { status: 'skipped' };
+      return { status: 'skipped', skippedBecause: 'offline' };
     }
 
     this.syncInProgress = true;
@@ -429,11 +448,10 @@ class SyncService {
           // Put THIS batch back in the queue. It must be done by id: the rows
           // were just marked "syncing", so re-reading the pending queue here
           // would not find them and they would never be retried.
-          await db.markSurveysFailed(
-            localIds,
-            batchError instanceof Error ? batchError.message : 'Unknown error'
-          );
+          const message = batchError instanceof Error ? batchError.message : 'Unknown error';
+          await db.markSurveysFailed(localIds, message);
           totalFailed += localIds.length;
+          useSyncStore.getState().addError({ type: 'survey', localId: localIds[0], message });
 
           // Connection is clearly unhappy - stop hammering it, retry later.
           this.scheduleRetry('surveys', DEFAULT_RETRY_CONFIG.baseDelayMs);
@@ -471,89 +489,77 @@ class SyncService {
     let totalFailed = 0;
 
     try {
-      // Get pending pledges
-      const pendingPledges = await db.getPendingPledges(BATCH_SIZE);
+      const allPending = await db.getPendingPledges(MAX_PLEDGES_PER_RUN);
 
-      if (pendingPledges.length === 0) {
+      if (allPending.length === 0) {
         console.log('[SyncService] No pending pledges to sync');
         return { synced: 0, failed: 0 };
       }
 
-      console.log(`[SyncService] Syncing ${pendingPledges.length} pledges`);
+      console.log(`[SyncService] Syncing ${allPending.length} pledges`);
 
-      // Send batch to server
-      const response = await fetchWithTimeout(`${this.baseUrl}/api/sync/pledges`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          pledges: pendingPledges.map((p) => ({
-            localId: p.localId,
-            surveyLocalId: p.surveyLocalId,
-            teamId: p.teamId,
-            eventId: p.eventId,
-            email: p.email,
-            photoLocalId: p.photoLocalId,
-            photoId: p.photoId,
-            compositedPhotoUrl: p.compositedPhotoUrl,
-            createdAt: p.createdAt,
-          })),
-          deviceId,
-          teamId,
-        }),
-      }, BATCH_TIMEOUT_MS);
+      for (let i = 0; i < allPending.length; i += BATCH_SIZE) {
+        const batch = allPending.slice(i, i + BATCH_SIZE);
 
-      if (!response.ok) {
-        throw new Error(`Server error: ${response.status}`);
-      }
+        try {
+          const response = await fetchWithTimeout(`${this.baseUrl}/api/sync/pledges`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              pledges: batch.map((p) => ({
+                localId: p.localId,
+                surveyLocalId: p.surveyLocalId,
+                teamId: p.teamId,
+                eventId: p.eventId,
+                email: p.email,
+                photoLocalId: p.photoLocalId,
+                photoId: p.photoId,
+                compositedPhotoUrl: p.compositedPhotoUrl,
+                createdAt: p.createdAt,
+              })),
+              deviceId,
+              teamId,
+            }),
+          }, BATCH_TIMEOUT_MS);
 
-      const result = (await response.json()) as { data: SyncBatchResponse };
-      const data = result.data;
+          if (!response.ok) {
+            throw new Error(`Server error: ${response.status}`);
+          }
 
-      // "skipped" means the server already has that pledge (an earlier upload
-      // landed but the reply was lost). Those are done too — left queued they
-      // were re-sent every 15 seconds forever and never left the count.
-      const done = [...data.synced, ...(data.skipped ?? [])];
-      if (done.length > 0) {
-        await db.markPledgesSynced(done);
-        totalSynced = done.length;
-      }
+          const { data } = (await response.json()) as { data: SyncBatchResponse };
 
-      // Handle failures
-      for (const failure of data.errors) {
-        await db.markPledgeFailed(failure.localId, failure.error);
-        totalFailed++;
+          // "skipped" means the server already has that pledge (an earlier upload
+          // landed but the reply was lost). Those are done too — left queued they
+          // were re-sent every 15 seconds forever and never left the count.
+          const done = [...data.synced, ...(data.skipped ?? [])];
+          await db.markPledgesSynced(done);
+          totalSynced += done.length;
 
-        // Add to sync errors
-        useSyncStore.getState().addError({
-          type: 'pledge',
-          localId: failure.localId,
-          message: failure.error,
-        });
-      }
+          for (const failure of data.errors) {
+            await db.markPledgeFailed(failure.localId, failure.error);
+            totalFailed++;
+            useSyncStore.getState().addError({
+              type: 'pledge',
+              localId: failure.localId,
+              message: failure.error,
+            });
+          }
+        } catch (batchError) {
+          console.error('[SyncService] Pledge batch failed:', batchError);
+          const message = batchError instanceof Error ? batchError.message : 'Unknown error';
+          for (const pledge of batch) {
+            await db.markPledgeFailed(pledge.localId, message);
+          }
+          totalFailed += batch.length;
+          useSyncStore.getState().addError({ type: 'pledge', localId: batch[0].localId, message });
 
-      // Schedule retry for failed items
-      if (totalFailed > 0) {
-        const failedPledge = pendingPledges.find(
-          (p) => data.errors.some((f) => f.localId === p.localId)
-        );
-        if (failedPledge && failedPledge.syncAttempts < DEFAULT_RETRY_CONFIG.maxAttempts) {
-          const delay = this.calculateRetryDelay(failedPledge.syncAttempts);
-          this.scheduleRetry('pledges', delay);
+          // The rest would most likely go the same way. They stay queued.
+          this.scheduleRetry('pledges', DEFAULT_RETRY_CONFIG.baseDelayMs);
+          break;
         }
       }
     } catch (error) {
       console.error('[SyncService] Pledge sync error:', error);
-      // Mark all as failed
-      const pendingPledges = await db.getPendingPledges(BATCH_SIZE);
-      for (const pledge of pendingPledges) {
-        await db.markPledgeFailed(
-          pledge.localId,
-          error instanceof Error ? error.message : 'Unknown error'
-        );
-        totalFailed++;
-      }
-
-      // Schedule retry
       this.scheduleRetry('pledges', DEFAULT_RETRY_CONFIG.baseDelayMs);
     }
 
@@ -612,7 +618,15 @@ class SyncService {
           if (Platform.OS !== 'web') {
             const fileInfo = await FileSystem.getInfoAsync(photo.localPath);
             if (!fileInfo.exists) {
-              throw new Error('Photo file not found');
+              // The picture itself is gone from this device, so there is nothing
+              // to send. Kept in the queue it would only fail again every time.
+              await db.deletePhotoQueueByLocalIds([photo.localId]);
+              useSyncStore.getState().addError({
+                type: 'photo',
+                localId: photo.localId,
+                message: 'The picture was no longer on this device',
+              });
+              continue;
             }
           }
 

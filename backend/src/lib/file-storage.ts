@@ -1,4 +1,4 @@
-import { mkdir, writeFile, unlink } from "fs/promises";
+import { mkdir, readFile, writeFile, unlink } from "fs/promises";
 import { existsSync } from "fs";
 import { join, extname } from "path";
 import { randomUUID } from "crypto";
@@ -43,12 +43,20 @@ const EXTENSION_BY_TYPE: Record<string, string> = {
   "image/webp": ".webp",
 };
 
+const TYPE_BY_EXTENSION: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+};
+
 /**
  * Absolute URL for a stored file.
  *
  * Absolute rather than "/uploads/x.png" because the tablets render these
- * straight into an <Image>, the compositing routes fetch() them back, and the
- * pledge email embeds them — none of which can resolve a server-relative path.
+ * straight into an <Image>, which cannot resolve a server-relative path. The
+ * server itself never opens this URL: it reads the file (see loadImage below).
  * BACKEND_URL is whatever the desktop is reachable as (the Tailscale address in
  * the field), so the address only lives in one place.
  */
@@ -113,16 +121,57 @@ export async function deleteStoredFile(idOrUrl: string): Promise<void> {
 export function storedFilenameFor(idOrUrl: string): string | null {
   if (!idOrUrl) return null;
 
-  if (idOrUrl.includes("/uploads/")) {
-    const tail = idOrUrl.split("/uploads/").pop() ?? "";
-    const filename = tail.split(/[?#]/)[0] ?? "";
-    return filename && !filename.includes("/") ? filename : null;
-  }
+  const name = idOrUrl.includes("/uploads/")
+    ? ((idOrUrl.split("/uploads/").pop() ?? "").split(/[?#]/)[0] ?? "")
+    : idOrUrl; // A bare id, as stored in Overlay.fileId.
 
-  // A bare id, as stored in Overlay.fileId. Reject anything path-like so a
-  // crafted value cannot climb out of the uploads directory.
-  if (idOrUrl.includes("/") || idOrUrl.includes("\\") || idOrUrl.includes("..")) {
+  // Reject anything path-like so a crafted value cannot climb out of the
+  // uploads directory. Backslashes too: the live server runs on Windows, where
+  // they separate folders just as well.
+  if (!name || name.includes("/") || name.includes("\\") || name.includes("..")) {
     return null;
   }
-  return idOrUrl;
+  return name;
+}
+
+/** Is this one of our own /uploads/ files, whichever address it was stored under? */
+export function isUploadUrl(url: string): boolean {
+  return url.includes("/uploads/");
+}
+
+const NETWORK_IMAGE_TIMEOUT_MS = 20_000;
+
+/**
+ * The bytes of an image, given the URL stored for it.
+ *
+ * Files this server holds are read straight off disk, never over HTTP. The
+ * stored URL is the address the TABLETS use, and a computer cannot always open
+ * its own Tailscale address: when it couldn't, no pledge photo could be framed
+ * and none could be attached to its email, while the tablets went on showing
+ * the photos perfectly. The address is ignored for the same reason — a photo
+ * handled while the backup computer was in charge carries the backup's.
+ *
+ * Throws with a readable reason when the image can't be had.
+ */
+export async function loadImage(url: string): Promise<{ buffer: Buffer; contentType: string }> {
+  const filename = isUploadUrl(url) ? storedFilenameFor(url) : null;
+
+  if (filename) {
+    const contentType = TYPE_BY_EXTENSION[extname(filename).toLowerCase()] ?? "image/jpeg";
+    try {
+      return { buffer: await readFile(join(UPLOADS_DIR, filename)), contentType };
+    } catch {
+      if (url.startsWith("/") || url === publicUrlFor(filename)) {
+        throw new Error("The photo is no longer on this server");
+      }
+      // Stored under another address, so another computer may still have it.
+    }
+  }
+
+  const response = await fetch(url, { signal: AbortSignal.timeout(NETWORK_IMAGE_TIMEOUT_MS) });
+  if (!response.ok) throw new Error(`The photo could not be downloaded (HTTP ${response.status})`);
+  return {
+    buffer: Buffer.from(await response.arrayBuffer()),
+    contentType: response.headers.get("content-type") || "image/jpeg",
+  };
 }

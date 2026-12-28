@@ -43,6 +43,16 @@
   IMPORTANT: Make sure all endpoints and routes are prefixed with `/api/`
 </routes>
 
+<gotchas>
+  - Never write text shaped like an import (the word "from" followed by a quoted phrase) in a
+    comment or string under src/. Vibecode's start-up script scans for it, takes the phrase for an
+    npm package, and either installs it or stops this sandbox's backend from starting.
+  - The live server is the owner's Windows desktop, reached over Tailscale. It must never fetch its
+    own public URL: read stored files with loadImage() in src/lib/file-storage.ts.
+  - One bad record must never fail a whole sync batch. Tablets resend the same batch forever, so
+    everything behind it gets stuck. Check items one by one inside the loop, not in the Zod schema.
+</gotchas>
+
 <database>
   No database is configured by default.
   If the user needs to persist data or have user accounts, use the database-auth skill and then update this file to reflect the changes.

@@ -336,7 +336,7 @@ export class DatabaseService {
     this.ensureInitialized();
     return Object.values(this.data.pledge_queue)
       .filter(p => p.syncStatus === SYNC_STATUS.PENDING || p.syncStatus === SYNC_STATUS.FAILED)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .sort((a, b) => a.syncAttempts - b.syncAttempts || a.createdAt.localeCompare(b.createdAt))
       .slice(0, limit);
   }
 
@@ -458,7 +458,7 @@ export class DatabaseService {
     this.ensureInitialized();
     return Object.values(this.data.photo_queue)
       .filter(p => p.uploadStatus === UPLOAD_STATUS.PENDING || p.uploadStatus === UPLOAD_STATUS.FAILED)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .sort((a, b) => a.uploadAttempts - b.uploadAttempts || a.createdAt.localeCompare(b.createdAt))
       .slice(0, limit);
   }
 

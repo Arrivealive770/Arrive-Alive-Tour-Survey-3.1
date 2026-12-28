@@ -61,8 +61,7 @@ Add these to `backend/.env`:
 
 ```env
 DATABASE_URL="file:./prisma/dev.db"
-SENDGRID_API_KEY="your-sendgrid-api-key"
-SENDGRID_FROM_EMAIL="noreply@arrivealive.org"
+RESEND_API_KEY="your-resend-api-key"
 ```
 
 ### Mobile Environment Variables
@@ -150,7 +149,7 @@ For completely offline environments where photos should stay on the tablet's loc
 ## Tech Stack
 
 ### Mobile App
-- Expo SDK 53 + React Native
+- Expo SDK 58 + React Native
 - expo-sqlite for local database
 - Zustand for state management
 - expo-camera for photo capture
@@ -159,7 +158,7 @@ For completely offline environments where photos should stay on the tablet's loc
 ### Backend
 - Hono (Bun runtime)
 - Prisma with SQLite
-- SendGrid for email delivery
+- Resend for email delivery (SendGrid also works)
 - File-based photo storage
 
 ## API Endpoints
@@ -218,6 +217,13 @@ Body includes:
 - Check device is online (green indicator in admin)
 - Force sync from Admin Dashboard
 - Check backend logs for errors
+- One device stuck while others send: never purge or reset it, its data exists
+  nowhere else. See "One tablet says Could Not Send" in `desktop/README.md`.
+
+A device re-sends its oldest items until the server accepts them, so anything the
+server refuses for good blocks everything behind it. The server therefore takes in
+whatever it can and refuses single items, never a batch
+(`backend/src/lib/device-intake.ts`).
 
 ### Photos Not Appearing on Tablets
 - Ensure phone and tablets use same team code
@@ -225,9 +231,19 @@ Body includes:
 - Pull to refresh in photo selection
 
 ### Email Not Sending
-- Verify SENDGRID_API_KEY is set
-- Check email queue status in Admin
-- Use "Retry Failed" to resend failed emails
+Open the **Email** tab on the admin site. It says in plain words whether emails
+are going out, what is stopping them, and which ones are waiting or failed.
+
+How pledge emails behave (`backend/src/lib/email-queue-processor.ts`):
+- A picture pledge is emailed as soon as the tablet syncs it (within ~15 seconds),
+  with the framed photo attached. It is never sent without its photo.
+- No internet, a rejected key, an unverified domain or a sending limit: everything
+  waits and goes out by itself later. No email is given up on for these.
+- One email is refused (bad address, missing photo): 3 tries, then it is listed as
+  failed. It never holds up the others. "Retry All Failed" tries again.
+- Once delivered, the address and the photo are erased from the server.
+- A mistyped address is tidied up where that is safe (`jordan@gmail.com.`) and
+  otherwise listed as failed. It never blocks the rest of a tablet's pledges.
 
 ## Default Admin PIN
 

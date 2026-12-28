@@ -1,15 +1,40 @@
 import { env } from "../env";
 import { readEnvFileKey, type EnvFileKeyReport } from "./env-file-key";
+import { isUploadUrl, loadImage } from "./file-storage";
 
 export interface SendPledgeEmailParams {
   to: string;
   photoUrl?: string;
   eventName?: string;
+  /**
+   * Resend sends one email per key, however many times it is asked (for 24
+   * hours). Repeating a send that timed out with the same key is safe: if the
+   * first one did go out, the guest doesn't get another.
+   */
+  idempotencyKey?: string;
 }
+
+/**
+ * Whose fault a failed send is, which decides what happens to the email.
+ *
+ *   "service"  Nothing wrong with the email. The internet, Resend, the key, the
+ *              sending domain or the daily limit is in the way, so every other
+ *              email would fail too. It waits, for as long as that takes.
+ *   "email"    This one email can't be sent: a bad address, or its photo is
+ *              gone. Waiting won't help much.
+ */
+export type SendFailureKind = "service" | "email";
 
 export interface SendEmailResult {
   success: boolean;
   error?: string;
+  failure?: SendFailureKind;
+  /**
+   * The provider said no, so the email definitely did not go out. Without this
+   * (a timeout, an outage) it might have, and the next try has to repeat the
+   * same idempotency key.
+   */
+  refused?: boolean;
   /**
    * True when the participant's photo travelled INSIDE the email (as an
    * attachment), so their copy does not depend on our server keeping the file.
@@ -47,6 +72,19 @@ export interface EmailServiceStatus {
  */
 const KEY_PREVIEW_CHARS = 11;
 
+class SendError extends Error {
+  constructor(
+    message: string,
+    readonly failure: SendFailureKind,
+    readonly refused: boolean
+  ) {
+    super(message);
+  }
+}
+
+/** Longest one send may take. The photo makes it a few MB on a slow uplink. */
+const SEND_TIMEOUT_MS = 90_000;
+
 /**
  * Turn a failed provider response into an error that says WHO refused.
  *
@@ -60,17 +98,20 @@ const KEY_PREVIEW_CHARS = 11;
  * raw form. Reading it as a rejected key sends you to re-copy a key that was
  * never the problem, which is exactly what happened here.
  */
-function describeProviderFailure(provider: "Resend" | "SendGrid", status: number, raw: string): string {
+function providerFailure(provider: "Resend" | "SendGrid", status: number, raw: string): SendError {
   const body = raw.trim();
 
   let message: string | null = null;
+  let name: unknown;
   if (body.startsWith("{")) {
     try {
       const parsed = JSON.parse(body) as {
+        name?: unknown;
         message?: unknown;
         error?: unknown;
         errors?: unknown;
       };
+      name = parsed.name;
       if (typeof parsed.message === "string") {
         message = parsed.message;
       } else if (typeof parsed.error === "string") {
@@ -88,15 +129,54 @@ function describeProviderFailure(provider: "Resend" | "SendGrid", status: number
   }
 
   if (message !== null) {
-    return `${provider} API error (HTTP ${status}): ${message}`;
+    // Refused over what this email contains, as opposed to the API key, the
+    // domain, the sending limit or an outage. The named 409 is an idempotency
+    // key reused for changed contents; the next try gets a new one.
+    const aboutThisEmail =
+      name === "invalid_idempotent_request" ||
+      ([400, 413, 422].includes(status) && !/api key/i.test(message));
+    // An earlier try of this same email is still going through at Resend.
+    const stillSending = name === "concurrent_idempotent_requests";
+    return new SendError(
+      `${provider} API error (HTTP ${status}): ${message}`,
+      aboutThisEmail ? "email" : "service",
+      status < 500 && !stillSending
+    );
   }
 
   const snippet = body.length > 200 ? `${body.slice(0, 200)}…` : body || "(empty response)";
-  return (
+  return new SendError(
     `Blocked before reaching ${provider} (HTTP ${status}). The reply did not come from ` +
-    `${provider}, which always answers with JSON. Something on this network answered ` +
-    `instead: ${snippet}`
+      `${provider}, which always answers with JSON. Something on this network answered ` +
+      `instead: ${snippet}`,
+    "service",
+    false
   );
+}
+
+/** POST to an email provider. Returns the reply body; throws a SendError. */
+async function postToProvider(
+  provider: "Resend" | "SendGrid",
+  url: string,
+  headers: Record<string, string>,
+  body: unknown
+): Promise<string> {
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+    });
+    text = await response.text();
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Unknown network error";
+    throw new SendError(`Could not reach ${provider}: ${reason}`, "service", false);
+  }
+  if (!response.ok) throw providerFailure(provider, response.status, text);
+  return text;
 }
 
 interface PhotoAttachment {
@@ -235,17 +315,39 @@ class EmailService {
       return {
         success: false,
         error: "Email service not configured - set RESEND_API_KEY or SENDGRID_API_KEY",
+        failure: "service",
+        refused: true,
         photoEmbedded: false,
       };
     }
 
-    const { to, photoUrl } = params;
+    const { to, photoUrl, idempotencyKey } = params;
     const subject = "Your S.A.F.E. Pledge Photo";
 
     // Attach the photo rather than linking it. The tour deletes its copy as
     // soon as this email is delivered, so a linked image would turn into a
     // broken image in the participant's inbox.
-    const attachment = await this.fetchPhotoAttachment(photoUrl);
+    let attachment: PhotoAttachment | null = null;
+    if (photoUrl) {
+      try {
+        attachment = await this.loadPhotoAttachment(photoUrl);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "Unknown error";
+        console.error(`[EmailService] Could not attach pledge photo ${photoUrl}: ${reason}`);
+        // Our own photos sit at a private Tailscale address no guest can open.
+        // Linking one used to put a broken picture in their inbox, count it as
+        // delivered and erase their address, with no way to send it again.
+        if (isUploadUrl(photoUrl)) {
+          return {
+            success: false,
+            error: `The pledge photo could not be attached: ${reason}`,
+            failure: "email",
+            refused: true,
+            photoEmbedded: false,
+          };
+        }
+      }
+    }
     const html = this.generatePledgeEmailHtml({
       photoUrl,
       attached: attachment !== null,
@@ -253,78 +355,46 @@ class EmailService {
 
     try {
       if (this.provider === "resend") {
-        await this.sendViaResend({ to, subject, html, attachment });
+        await this.sendViaResend({ to, subject, html, attachment, idempotencyKey });
       } else {
         await this.sendViaSendGrid({ to, subject, html, attachment });
       }
 
+      // No address in the log: it is about to be erased everywhere else.
       console.log(
-        `Pledge email sent successfully to ${to} via ${this.provider}` +
+        `Pledge email sent via ${this.provider}` +
           (attachment ? " (photo attached)" : " (no photo attached)")
       );
       return { success: true, photoEmbedded: attachment !== null };
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : "Unknown error";
-      console.error(`Failed to send pledge email to ${to}:`, errorMessage);
+      console.error("Failed to send pledge email:", errorMessage);
       return {
         success: false,
         error: errorMessage,
+        failure: error instanceof SendError ? error.failure : "email",
+        refused: error instanceof SendError && error.refused,
         photoEmbedded: false,
       };
     }
   }
 
-  /**
-   * Download the pledge photo so it can be attached to the email.
-   *
-   * Returns null when there is no photo, when it cannot be downloaded, or when
-   * it is too large to attach. Callers treat null as "the photo is NOT in the
-   * participant's hands yet" and keep the server copy alive.
-   */
-  private async fetchPhotoAttachment(photoUrl?: string): Promise<PhotoAttachment | null> {
-    const absoluteUrl = this.toAbsoluteUrl(photoUrl);
-    if (!absoluteUrl) return null;
-
-    try {
-      const response = await fetch(absoluteUrl);
-      if (!response.ok) {
-        console.error(
-          `[EmailService] Could not download pledge photo (HTTP ${response.status}): ${absoluteUrl}`
-        );
-        return null;
-      }
-
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.byteLength === 0 || bytes.byteLength > MAX_ATTACHMENT_BYTES) {
-        console.error(
-          `[EmailService] Pledge photo not attachable (${bytes.byteLength} bytes): ${absoluteUrl}`
-        );
-        return null;
-      }
-
-      const contentType = response.headers.get("content-type") || "image/jpeg";
-      const extension = contentType.includes("png") ? "png" : "jpg";
-
-      return {
-        filename: `arrive-alive-pledge.${extension}`,
-        contentType,
-        base64: Buffer.from(bytes).toString("base64"),
-      };
-    } catch (error) {
-      console.error(`[EmailService] Error downloading pledge photo ${absoluteUrl}:`, error);
-      return null;
+  /** Read the pledge photo so it can be attached. Throws with a readable reason. */
+  private async loadPhotoAttachment(photoUrl: string): Promise<PhotoAttachment> {
+    const { buffer, contentType } = await loadImage(photoUrl);
+    if (buffer.length === 0) throw new Error("The photo file is empty");
+    if (!contentType.startsWith("image/")) {
+      throw new Error(`Got ${contentType} instead of a photo`);
     }
-  }
+    if (buffer.length > MAX_ATTACHMENT_BYTES) {
+      throw new Error(`The photo is too large to email (${Math.round(buffer.length / 1024 / 1024)} MB)`);
+    }
 
-  /**
-   * Composited pledge photos are absolute CDN URLs, but the fallback path
-   * stores a server-relative one (/uploads/...).
-   */
-  private toAbsoluteUrl(photoUrl?: string): string | undefined {
-    if (!photoUrl) return undefined;
-    return photoUrl.startsWith("/")
-      ? `${env.BACKEND_URL.replace(/\/$/, "")}${photoUrl}`
-      : photoUrl;
+    return {
+      filename: `arrive-alive-pledge.${contentType.includes("png") ? "png" : "jpg"}`,
+      contentType,
+      base64: buffer.toString("base64"),
+    };
   }
 
   /**
@@ -335,14 +405,16 @@ class EmailService {
     subject: string;
     html: string;
     attachment: PhotoAttachment | null;
+    idempotencyKey?: string;
   }): Promise<void> {
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
+    const reply = await postToProvider(
+      "Resend",
+      "https://api.resend.com/emails",
+      {
         Authorization: `Bearer ${env.RESEND_API_KEY}`,
-        "Content-Type": "application/json",
+        ...(params.idempotencyKey && { "Idempotency-Key": params.idempotencyKey }),
       },
-      body: JSON.stringify({
+      {
         from: `${env.EMAIL_FROM_NAME} <${env.EMAIL_FROM_ADDRESS}>`,
         to: [params.to],
         subject: params.subject,
@@ -357,13 +429,12 @@ class EmailService {
             },
           ],
         }),
-      }),
-    });
+      }
+    );
 
-    if (!response.ok) {
-      const detail = await response.text().catch(() => "");
-      throw new Error(describeProviderFailure("Resend", response.status, detail));
-    }
+    // The guest's photo and address are erased on the strength of this answer,
+    // so make sure it is Resend's. A Wi-Fi login page says "200 OK" too.
+    if (!/"id"\s*:\s*"/.test(reply)) throw providerFailure("Resend", 200, reply);
   }
 
   /**
@@ -375,13 +446,11 @@ class EmailService {
     html: string;
     attachment: PhotoAttachment | null;
   }): Promise<void> {
-    const response = await fetch("https://api.sendgrid.com/v3/mail/send", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${env.SENDGRID_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
+    await postToProvider(
+      "SendGrid",
+      "https://api.sendgrid.com/v3/mail/send",
+      { Authorization: `Bearer ${env.SENDGRID_API_KEY}` },
+      {
         personalizations: [{ to: [{ email: params.to }] }],
         from: { email: env.EMAIL_FROM_ADDRESS, name: env.EMAIL_FROM_NAME },
         subject: params.subject,
@@ -397,13 +466,8 @@ class EmailService {
             },
           ],
         }),
-      }),
-    });
-
-    if (!response.ok) {
-      const detail = await response.text().catch(() => "");
-      throw new Error(describeProviderFailure("SendGrid", response.status, detail));
-    }
+      }
+    );
   }
 
   /**
@@ -413,17 +477,13 @@ class EmailService {
     const { photoUrl, attached = false } = params;
 
     // When the photo travels with the email we point at the attachment, so the
-    // image keeps working after the tour deletes its copy. Only if the photo
-    // could not be attached do we fall back to linking it — and in that case
-    // the file is kept until the end-of-event purge. Email clients cannot
-    // resolve relative paths, so the fallback link must be absolute.
-    const absolutePhotoUrl = this.toAbsoluteUrl(photoUrl);
-
+    // image keeps working after the tour deletes its copy. A link is only ever
+    // used for photos from before the server stored its own, which are public.
     const photoSection = attached
       ? `<p><img src="cid:${PHOTO_CONTENT_ID}" alt="Your Pledge Photo" style="max-width: 100%; height: auto;" /></p>
   <p style="color: #666; font-size: 13px;">Your pledge photo is attached to this email — save it now, we do not keep a copy.</p>`
-      : absolutePhotoUrl
-        ? `<p><img src="${absolutePhotoUrl}" alt="Your Pledge Photo" style="max-width: 100%; height: auto;" /></p>`
+      : photoUrl
+        ? `<p><img src="${photoUrl}" alt="Your Pledge Photo" style="max-width: 100%; height: auto;" /></p>`
         : "";
 
     return `<!DOCTYPE html>

@@ -1,7 +1,7 @@
 import { unlink } from "fs/promises";
 import { join } from "path";
 import { prisma } from "../prisma";
-import { deleteStoredFile } from "./file-storage";
+import { deleteStoredFile, isUploadUrl } from "./file-storage";
 
 /**
  * Participant-data deletion.
@@ -133,6 +133,57 @@ export async function purgeEventPledgeEmails(
   };
 }
 
+/**
+ * Finished photos the tablets already marked "deleted".
+ *
+ * The tablet marks a photo's row the moment its pledge is saved, so
+ * purgeEventPhotos leaves it alone — but the framed copy stays on disk, waiting
+ * to be emailed. Only call this once the event's pledges are gone and nothing
+ * needs those copies any more.
+ */
+async function deleteLeftoverFinishedPhotos(eventId: string): Promise<void> {
+  const leftovers = { eventId, status: "deleted", finishedPhotoUrl: { not: null } };
+  const photos = await prisma.photo.findMany({
+    where: leftovers,
+    select: { storageKey: true, finishedPhotoUrl: true },
+  });
+  for (const photo of photos) {
+    await deletePhotoFiles(photo);
+  }
+  await prisma.photo.updateMany({ where: leftovers, data: { finishedPhotoUrl: null } });
+}
+
+/**
+ * Pledges that reached the server after their event was purged, from a tablet
+ * that was switched off or stuck until then. An event is only purged once, so
+ * an address here that never managed to be emailed would otherwise stay for
+ * good, and so would its photo. Returns how many were deleted.
+ */
+export async function purgeLatePledges(receivedBefore: Date): Promise<number> {
+  const late = await prisma.pledge.findMany({
+    where: {
+      email: { not: "" },
+      syncedAt: { lt: receivedBefore },
+      event: { photosPurgedAt: { not: null } },
+    },
+    select: {
+      id: true,
+      photo: { select: { id: true, storageKey: true, finishedPhotoUrl: true } },
+    },
+  });
+  for (const pledge of late) {
+    if (pledge.photo) {
+      await deletePhotoFiles(pledge.photo);
+      await prisma.photo.updateMany({
+        where: { id: pledge.photo.id },
+        data: { finishedPhotoUrl: null },
+      });
+    }
+    await prisma.pledge.deleteMany({ where: { id: pledge.id } });
+  }
+  return late.length;
+}
+
 export interface EventPurgeResult {
   eventId: string;
   purgedPhotoCount: number;
@@ -153,6 +204,7 @@ export async function purgeEventParticipantData(
 ): Promise<EventPurgeResult> {
   const photos = await purgeEventPhotos(eventId);
   const pledges = await purgeEventPledgeEmails(eventId);
+  await deleteLeftoverFinishedPhotos(eventId);
 
   await prisma.event.update({
     where: { id: eventId },
@@ -180,13 +232,19 @@ export async function purgeEventParticipantData(
  * attached to the email rather than linked. If the send fell back to a link,
  * deleting the file now would leave the participant with a broken image, so the
  * photo waits for the end-of-event purge instead.
+ *
+ * `photoUrl` is the finished photo that was attached. It is deleted by its own
+ * address, not through the photo's row: the tablet marks that row "deleted" as
+ * soon as the pledge is saved, so going by the row skipped this file every time
+ * and left every guest's framed photo on the server.
  */
 export async function scrubPledgeAfterSend(params: {
   pledgeId: string;
   emailQueueId: string;
+  photoUrl: string | null;
   photoWasEmbedded: boolean;
 }): Promise<{ emailErased: boolean; photoDeleted: boolean }> {
-  const { pledgeId, emailQueueId, photoWasEmbedded } = params;
+  const { pledgeId, emailQueueId, photoUrl, photoWasEmbedded } = params;
 
   const pledge = await prisma.pledge.findUnique({
     where: { id: pledgeId },
@@ -198,7 +256,8 @@ export async function scrubPledgeAfterSend(params: {
     // Already deleted (e.g. a retry raced us). Nothing to clean up.
   });
 
-  await prisma.pledge.update({
+  // updateMany: the event may have been purged while the email was going out.
+  await prisma.pledge.updateMany({
     where: { id: pledgeId },
     data: {
       email: "",
@@ -210,7 +269,20 @@ export async function scrubPledgeAfterSend(params: {
   });
 
   let photoDeleted = false;
-  if (photoWasEmbedded && pledge?.photoId) {
+
+  // A guest who pressed Send twice has two emails waiting for one photo. The
+  // last one out deletes it.
+  const stillWaitedOn = photoUrl
+    ? await prisma.emailQueue.count({ where: { photoUrl } })
+    : 0;
+  if (!photoWasEmbedded || stillWaitedOn > 0) return { emailErased: true, photoDeleted };
+
+  if (photoUrl && isUploadUrl(photoUrl)) {
+    await deleteStoredFile(photoUrl);
+    photoDeleted = true;
+  }
+
+  if (pledge?.photoId) {
     const photo = await prisma.photo.findUnique({
       where: { id: pledge.photoId },
       select: { id: true, storageKey: true, finishedPhotoUrl: true, status: true },

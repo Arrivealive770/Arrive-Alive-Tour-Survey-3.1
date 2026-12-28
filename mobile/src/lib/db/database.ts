@@ -363,12 +363,13 @@ export class DatabaseService {
     );
   }
 
+  // Least-tried first, so ones that keep failing can't hold up the rest.
   async getPendingPledges(limit: number = 50): Promise<PledgeQueueItem[]> {
     const db = this.getDb();
     return await db.getAllAsync<PledgeQueueItem>(
       `SELECT * FROM pledge_queue
        WHERE syncStatus IN (?, ?)
-       ORDER BY createdAt ASC
+       ORDER BY syncAttempts ASC, createdAt ASC
        LIMIT ?`,
       [SYNC_STATUS.PENDING, SYNC_STATUS.FAILED, limit]
     );
@@ -557,12 +558,13 @@ export class DatabaseService {
     );
   }
 
+  // Least-tried first, so ones that keep failing can't hold up the rest.
   async getPendingPhotos(limit: number = 10): Promise<PhotoQueueItem[]> {
     const db = this.getDb();
     return await db.getAllAsync<PhotoQueueItem>(
       `SELECT * FROM photo_queue
        WHERE uploadStatus IN (?, ?)
-       ORDER BY createdAt ASC
+       ORDER BY uploadAttempts ASC, createdAt ASC
        LIMIT ?`,
       [UPLOAD_STATUS.PENDING, UPLOAD_STATUS.FAILED, limit]
     );

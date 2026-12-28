@@ -2,54 +2,46 @@ import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { prisma } from "../prisma";
-import { queuePledgeEmail } from "../lib/email-queue-processor";
+import { emailQueueProcessor } from "../lib/email-queue-processor";
+import { cleanEmailAddress, isCompleteEmailAddress } from "../lib/email-address";
+import {
+  checkEach,
+  findOrRestoreDevice,
+  placeFinder,
+  type ItemError,
+} from "../lib/device-intake";
 import { getDeletablePhoneOriginals } from "../lib/photo-cleanup";
-import { NO_EVENT_ID, ensureHoldingEvent } from "../lib/no-event";
 
 const syncRouter = new Hono();
 
-// POST /api/sync/surveys - Batch upload survey responses (array of surveys, deviceId)
+// The surveys and pledges in a batch are checked one by one in the handlers
+// (checkEach), never in these batch schemas: a check here refuses the whole
+// batch, and the tablet then keeps re-sending that same batch for good.
 const batchSurveySchema = z.object({
   deviceId: z.string().min(1, "Device ID is required"),
-  teamId: z.string().optional(), // Optional, included by mobile app
-  surveys: z.array(
-    z.object({
-      localId: z.string(),
-      teamId: z.string(),
-      eventId: z.string(),
-      surveyTypeSlug: z.string(),
-      responses: z.union([z.string(), z.record(z.string(), z.any())]), // Accept string OR object
-      ageRange: z.string().optional().nullable(),
-      deviceId: z.string().optional(), // Mobile may include this
-      completedAt: z.string().optional(),
-      durationSeconds: z.number().int().optional().nullable(), // Allow 0 or null
-    })
-  ),
+  teamId: z.string().nullish(),
+  surveys: z.array(z.unknown()),
 });
 
+const surveySchema = z.object({
+  localId: z.string(),
+  teamId: z.string(),
+  eventId: z.string(),
+  surveyTypeSlug: z.string(),
+  responses: z.union([z.string(), z.record(z.string(), z.any())]), // Accept string OR object
+  ageRange: z.string().nullish(),
+  completedAt: z.string().nullish(),
+  durationSeconds: z.number().nullish(),
+});
+
+// POST /api/sync/surveys - Batch upload survey responses (array of surveys, deviceId)
 syncRouter.post(
   "/surveys",
+  zValidator("json", batchSurveySchema),
   async (c) => {
-    let body;
-    try {
-      body = await c.req.json();
-    } catch (e) {
-      return c.json({ error: { message: "Invalid JSON body" } }, 400);
-    }
+    const { deviceId, teamId: deviceTeamId, surveys } = c.req.valid("json");
 
-    const parseResult = batchSurveySchema.safeParse(body);
-    if (!parseResult.success) {
-      console.error("[Sync] Survey validation error:", JSON.stringify(parseResult.error.issues, null, 2));
-      return c.json({ error: { message: "Validation failed", details: parseResult.error.issues } }, 400);
-    }
-
-    const { deviceId, surveys } = parseResult.data;
-
-    // Verify device exists
-    const device = await prisma.device.findUnique({
-      where: { id: deviceId },
-    });
-
+    const device = await findOrRestoreDevice(deviceId, deviceTeamId);
     if (!device) {
       return c.json({ error: { message: "Device not found", code: "DEVICE_NOT_FOUND" } }, 404);
     }
@@ -57,21 +49,11 @@ syncRouter.post(
     const results = {
       synced: [] as string[],
       skipped: [] as string[],
-      errors: [] as { localId: string; error: string }[],
+      errors: [] as ItemError[],
     };
+    const placeFor = placeFinder(device);
 
-    // Surveys taken with no event picked go to the team's holding event.
-    const holdingEvents = new Map<string, string>();
-    const eventIdFor = async (survey: { teamId: string; eventId: string }) => {
-      if (survey.eventId !== NO_EVENT_ID) return survey.eventId;
-      const known = holdingEvents.get(survey.teamId);
-      if (known) return known;
-      const id = await ensureHoldingEvent(survey.teamId);
-      holdingEvents.set(survey.teamId, id);
-      return id;
-    };
-
-    for (const survey of surveys) {
+    for (const survey of checkEach(surveys, surveySchema, results.errors)) {
       try {
         // Check for existing
         const existing = await prisma.surveyResponse.findUnique({
@@ -83,11 +65,13 @@ syncRouter.post(
           continue;
         }
 
+        const { teamId, eventId } = await placeFor(survey);
+
         await prisma.surveyResponse.create({
           data: {
             localId: survey.localId,
-            teamId: survey.teamId,
-            eventId: await eventIdFor(survey),
+            teamId,
+            eventId,
             surveyTypeSlug: survey.surveyTypeSlug,
             // Handle responses as either string or object
             responses: typeof survey.responses === 'string'
@@ -96,7 +80,8 @@ syncRouter.post(
             ageRange: survey.ageRange,
             deviceId: deviceId,
             completedAt: survey.completedAt ? new Date(survey.completedAt) : new Date(),
-            durationSeconds: survey.durationSeconds,
+            durationSeconds:
+              survey.durationSeconds == null ? null : Math.round(survey.durationSeconds),
             syncedAt: new Date(),
           },
         });
@@ -132,37 +117,32 @@ syncRouter.post(
   }
 );
 
-// POST /api/sync/pledges - Batch upload pledges (array of pledges, deviceId)
 const batchPledgesSchema = z.object({
   deviceId: z.string().min(1, "Device ID is required"),
-  teamId: z.string().optional(), // Optional, included by mobile app
-  pledges: z.array(
-    z.object({
-      localId: z.string(),
-      teamId: z.string(),
-      eventId: z.string(),
-      email: z.string().email().optional().nullable(),
-      surveyLocalId: z.string().optional().nullable(), // Mobile sends surveyLocalId, not surveyResponseId
-      surveyResponseId: z.string().optional().nullable(),
-      photoLocalId: z.string().optional().nullable(), // Mobile sends photoLocalId, not photoId
-      photoId: z.string().optional().nullable(),
-      compositedPhotoUrl: z.string().optional().nullable(), // New field for composited photo
-      createdAt: z.string().optional(),
-    })
-  ),
+  teamId: z.string().nullish(),
+  pledges: z.array(z.unknown()),
 });
 
+const pledgeSchema = z.object({
+  localId: z.string(),
+  teamId: z.string(),
+  eventId: z.string(),
+  // Any text: guests mistype these, and the handler deals with it.
+  email: z.string().nullish(),
+  photoLocalId: z.string().nullish(),
+  photoId: z.string().nullish(),
+  compositedPhotoUrl: z.string().nullish(), // The framed photo
+  createdAt: z.string().nullish(),
+});
+
+// POST /api/sync/pledges - Batch upload pledges (array of pledges, deviceId)
 syncRouter.post(
   "/pledges",
   zValidator("json", batchPledgesSchema),
   async (c) => {
-    const { deviceId, pledges } = c.req.valid("json");
+    const { deviceId, teamId: deviceTeamId, pledges } = c.req.valid("json");
 
-    // Verify device exists
-    const device = await prisma.device.findUnique({
-      where: { id: deviceId },
-    });
-
+    const device = await findOrRestoreDevice(deviceId, deviceTeamId);
     if (!device) {
       return c.json({ error: { message: "Device not found", code: "DEVICE_NOT_FOUND" } }, 404);
     }
@@ -170,10 +150,11 @@ syncRouter.post(
     const results = {
       synced: [] as string[],
       skipped: [] as string[],
-      errors: [] as { localId: string; error: string }[],
+      errors: [] as ItemError[],
     };
+    const placeFor = placeFinder(device);
 
-    for (const pledge of pledges) {
+    for (const pledge of checkEach(pledges, pledgeSchema, results.errors)) {
       try {
         // Check for existing
         const existing = await prisma.pledge.findUnique({
@@ -185,51 +166,62 @@ syncRouter.post(
           continue;
         }
 
-        // The tablet knows the photo by its LOCAL id, so resolve it to the
-        // server row. Without this the pledge has no photo link and the photo
-        // cannot be deleted the moment the email is delivered.
-        let photoId = pledge.photoId || undefined;
-        if (!photoId && pledge.photoLocalId) {
-          const photo = await prisma.photo.findUnique({
-            where: { localId: pledge.photoLocalId },
-            select: { id: true },
-          });
-          photoId = photo?.id;
-        }
+        // Find the photo by either id. The tablet's `photoId` can be one this
+        // server never had (the photo reached the backup computer first), and
+        // linking to a row that isn't here would fail the whole pledge. With
+        // no link the photo couldn't be deleted once its email is delivered.
+        const photo =
+          pledge.photoId || pledge.photoLocalId
+            ? await prisma.photo.findFirst({
+                where: {
+                  OR: [
+                    ...(pledge.photoId ? [{ id: pledge.photoId }] : []),
+                    ...(pledge.photoLocalId ? [{ localId: pledge.photoLocalId }] : []),
+                  ],
+                },
+                select: { id: true, storageUrl: true, finishedPhotoUrl: true },
+              })
+            : null;
 
-        const createdPledge = await prisma.pledge.create({
+        const email = cleanEmailAddress(pledge.email ?? "");
+        const problem =
+          email && !isCompleteEmailAddress(email)
+            ? "This is not a complete email address, so nothing could be sent to it."
+            : null;
+
+        const { teamId, eventId } = await placeFor(pledge);
+
+        await prisma.pledge.create({
           data: {
             localId: pledge.localId,
-            teamId: pledge.teamId,
-            eventId: pledge.eventId,
-            email: pledge.email || "",
-            // surveyLocalId / surveyResponseId are accepted from older app
-            // builds for compatibility but are deliberately NOT stored: a
+            teamId,
+            eventId,
+            email,
+            // Tablets also send surveyLocalId. It is deliberately NOT stored: a
             // pledge holds an email address, so linking it to a survey would
             // de-anonymise the survey. See the note on SurveyResponse.
-            photoId: pledge.photoId || undefined,
-            emailStatus: pledge.email ? "pending" : "skipped",
+            photoId: photo?.id,
+            emailStatus: problem ? "failed" : email ? "queued" : "skipped",
+            emailError: problem,
             createdAt: pledge.createdAt ? new Date(pledge.createdAt) : new Date(),
             syncedAt: new Date(),
+            // The email is queued in the same step, so a restart can't leave a
+            // pledge that is saved but never emailed. An address that can't
+            // work is queued as failed, which lists it on the Email tab.
+            ...(email && {
+              emailQueue: {
+                create: {
+                  toEmail: email,
+                  subject: "Your S.A.F.E. Pledge Photo",
+                  htmlBody: "", // Generated at send time
+                  photoUrl:
+                    pledge.compositedPhotoUrl || photo?.finishedPhotoUrl || photo?.storageUrl || null,
+                  ...(problem && { status: "failed", lastError: problem }),
+                },
+              },
+            }),
           },
         });
-
-        // Queue email for sending if pledge has an email address
-        if (pledge.email) {
-          // Get photo URL - prefer composited photo, fallback to regular photo
-          let photoUrl: string | undefined = pledge.compositedPhotoUrl || undefined;
-
-          if (!photoUrl && pledge.photoId) {
-            const photo = await prisma.photo.findUnique({
-              where: { id: pledge.photoId },
-              select: { storageUrl: true },
-            });
-            photoUrl = photo?.storageUrl || undefined;
-          }
-
-          // Queue the pledge email
-          await queuePledgeEmail(createdPledge.id, pledge.email, photoUrl);
-        }
 
         results.synced.push(pledge.localId);
       } catch (error) {
@@ -257,6 +249,9 @@ syncRouter.post(
         errorDetail: results.errors.length > 0 ? JSON.stringify(results.errors) : null,
       },
     });
+
+    // Send now rather than at the next 30-second check.
+    if (results.synced.length > 0) void emailQueueProcessor.processQueue();
 
     return c.json({ data: results });
   }
