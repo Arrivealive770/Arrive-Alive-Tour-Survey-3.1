@@ -8,6 +8,7 @@ import {
   checkEach,
   findOrRestoreDevice,
   placeFinder,
+  recordMissingPhoto,
   type ItemError,
 } from "../lib/device-intake";
 import { getDeletablePhoneOriginals } from "../lib/photo-cleanup";
@@ -190,6 +191,20 @@ syncRouter.post(
             : null;
 
         const { teamId, eventId } = await placeFor(pledge);
+        const takenAt = pledge.createdAt ? new Date(pledge.createdAt) : new Date();
+
+        const photoId =
+          photo?.id ??
+          (email && pledge.compositedPhotoUrl
+            ? await recordMissingPhoto({
+                id: pledge.photoId,
+                localId: pledge.photoLocalId ?? `pledge-${pledge.localId}`,
+                teamId,
+                eventId,
+                finishedPhotoUrl: pledge.compositedPhotoUrl,
+                takenAt,
+              })
+            : null);
 
         await prisma.pledge.create({
           data: {
@@ -200,10 +215,10 @@ syncRouter.post(
             // Tablets also send surveyLocalId. It is deliberately NOT stored: a
             // pledge holds an email address, so linking it to a survey would
             // de-anonymise the survey. See the note on SurveyResponse.
-            photoId: photo?.id,
+            photoId,
             emailStatus: problem ? "failed" : email ? "queued" : "skipped",
             emailError: problem,
-            createdAt: pledge.createdAt ? new Date(pledge.createdAt) : new Date(),
+            createdAt: takenAt,
             syncedAt: new Date(),
             // The email is queued in the same step, so a restart can't leave a
             // pledge that is saved but never emailed. An address that can't

@@ -188,6 +188,9 @@ For completely offline environments where photos should stay on the tablet's loc
 - `DELETE /api/surveys/types/:slug` - Delete/deactivate survey type
 - `GET /api/surveys/results/:slug` - Get aggregated results with pie chart data
 
+### Pledge Endpoints
+- `GET /api/pledges/tracker?teamId=&since=&until=` - Picture pledges taken and emailed, per event and in total
+
 ### Email Endpoints
 - `POST /api/email/process` - Process email queue
 - `GET /api/email/queue` - Queue status
@@ -244,6 +247,22 @@ How pledge emails behave (`backend/src/lib/email-queue-processor.ts`):
 - Once delivered, the address and the photo are erased from the server.
 - A mistyped address is tidied up where that is safe (`jordan@gmail.com.`) and
   otherwise listed as failed. It never blocks the rest of a tablet's pledges.
+
+## Picture Pledge Tracker
+
+The **Pledges** tab on the admin site shows how many guests took a picture pledge
+and how many were emailed, in total and per event, by team and period. It refreshes
+itself every 15 seconds. The tablets' own Admin section shows no pledge numbers.
+
+How it counts (`backend/src/lib/pledge-tracker.ts`):
+- One used photo is one guest. Pressing Send twice doesn't count twice.
+- Guests who pledged with no photo, or skipped the email address, are listed
+  separately and are not part of "Taken".
+- Clearing an event erases addresses and photos but keeps the blank pledge entries,
+  so the numbers stay. Deleting an event or team removes its numbers as well.
+- Events cleared before a server had this version have no record of which emails
+  went out. Their guests are still counted, from the photos, and the emails show as
+  "Not recorded".
 
 ## Default Admin PIN
 

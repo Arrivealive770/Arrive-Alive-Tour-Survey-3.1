@@ -3,6 +3,7 @@ import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { prisma } from "../prisma";
 import { purgeEventPledgeEmails } from "../lib/pledge-privacy";
+import { getPledgeTracker } from "../lib/pledge-tracker";
 
 const pledgesRouter = new Hono();
 
@@ -33,6 +34,18 @@ pledgesRouter.get("/", async (c) => {
   });
 
   return c.json({ data: pledges });
+});
+
+// GET /api/pledges/tracker - How many guests took a picture pledge and how many
+// were emailed, per event and in total. Numbers only, nothing about the guests.
+const trackerQuerySchema = z.object({
+  teamId: z.string().optional(),
+  since: z.coerce.date().optional(),
+  until: z.coerce.date().optional(),
+});
+
+pledgesRouter.get("/tracker", zValidator("query", trackerQuerySchema), async (c) => {
+  return c.json({ data: await getPledgeTracker(c.req.valid("query")) });
 });
 
 // POST /api/pledges - Create pledge (for sync)
@@ -154,9 +167,9 @@ pledgesRouter.put(
 // DELETE /api/pledges/purge/:eventId - Post-event deletion of participant
 // personal data.
 //
-// Removes the Pledge rows for an event, which is where participant EMAIL
-// ADDRESSES live. EmailQueue rows cascade automatically (EmailQueue.pledge is
-// onDelete: Cascade), so nothing is left queued to send afterwards.
+// Blanks the participant EMAIL ADDRESSES on the event's Pledge rows and deletes
+// its EmailQueue rows, so nothing is left queued to send afterwards. The blank
+// Pledge rows stay, for the pledge tracker to count.
 //
 // SurveyResponse rows are deliberately NOT touched, and cannot be: no foreign
 // key connects the two models, so the survey answers and age ranges reporting
@@ -164,8 +177,7 @@ pledgesRouter.put(
 //
 // Photos are a separate concern: DELETE /api/photos/purge/:eventId unlinks the
 // image files and marks the rows deleted so the phone and both tablets drop
-// their local copies. Run that first, then this. (Pledge.photoId is
-// onDelete: SetNull, so the order does not corrupt either side.)
+// their local copies. Run that first, then this.
 pledgesRouter.delete("/purge/:eventId", async (c) => {
   const eventId = c.req.param("eventId");
 

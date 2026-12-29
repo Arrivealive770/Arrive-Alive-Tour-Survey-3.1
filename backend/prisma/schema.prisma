@@ -232,8 +232,9 @@ model SurveyResponse {
 // This is the ONLY model that holds a participant email address, and it holds
 // it for as long as it takes to send them their photo — no longer. Once the
 // email is delivered, `email` is blanked and `emailPurgedAt` is stamped by
-// scrubPledgeAfterSend() in src/lib/pledge-privacy.ts. The empty row is kept so
-// the pledge still counts in reporting.
+// scrubPledgeAfterSend() in src/lib/pledge-privacy.ts. The end-of-event purge
+// does the same to any that were never sent. The empty row is kept for good: it
+// is what the pledge tracker counts (src/lib/pledge-tracker.ts).
 //
 // There is intentionally NO link to SurveyResponse. See the note on that model.
 model Pledge {

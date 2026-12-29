@@ -450,13 +450,20 @@ Worth knowing:
   backup on the same machine doesn't help if the drive dies.
 - **Deleting pledge data** after an event: admin website → Events →
   **Purge Now**. Removes the photos and participant emails, keeps every
-  survey answer. This is the one you want after almost every event.
+  survey answer and how many pledges there were. This is the one you want after
+  almost every event.
 - **Deleting an event or a team outright**: admin website → Events or Teams →
   **Delete**. This is a different thing, and much bigger: it takes the survey
   answers with it. Deleting a *team* also deletes every event that team ever
   ran and every response from all of them, across every tour date. Both ask you
   to type DELETE, and both show you the exact counts first — read them. The
   only way back is last night's backup.
+- **Counting picture pledges**: admin website → **Pledges** tab. It shows how
+  many guests took one, how many were emailed, and how many are waiting or
+  still on a tablet, for each event and in total. Pick a team or a period at the
+  top. The numbers stay after an event's data is deleted. Events cleared before
+  the tracker was added show how many guests took part, but "Not recorded" for
+  the emails.
 - **Checking pledge emails are going out**: admin website → **Email** tab. It
   shows how many were delivered, how many are waiting, and how many failed with
   the reason. A tablet saying "Sent!" is not proof — this tab is. Worth a glance

@@ -184,9 +184,12 @@ adminPortalRouter.get("/", (c) => {
           background: #1a1a1a;
           border-bottom: 1px solid #2a2a2a;
           padding: 0 24px;
+          /* On a phone the tabs scroll sideways instead of widening the page. */
+          overflow-x: auto;
         }
 
         .tab {
+          flex-shrink: 0;
           padding: 16px 24px;
           color: #888;
           cursor: pointer;
@@ -324,6 +327,44 @@ adminPortalRouter.get("/", (c) => {
           color: #fff;
           font-size: 32px;
           font-weight: 600;
+        }
+
+        /* Small print under a big number, or under a number in a table. */
+        .note {
+          color: #888;
+          font-size: 12px;
+          font-weight: 400;
+          margin-top: 4px;
+        }
+
+        /* Columns of numbers line up on the right. */
+        th.num, td.num {
+          text-align: right;
+          font-variant-numeric: tabular-nums;
+        }
+
+        /* The pledge numbers have to fit on a phone, so there the date and the
+           team move under the event's name instead of having columns. */
+        #pledgeStats {
+          grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        }
+
+        .narrow-only {
+          display: none;
+        }
+
+        @media (max-width: 760px) {
+          .wide-only {
+            display: none;
+          }
+
+          .narrow-only {
+            display: block;
+          }
+
+          #pledgeEventsTable th, #pledgeEventsTable td {
+            padding: 10px 6px;
+          }
         }
 
         .actions {
@@ -500,6 +541,7 @@ adminPortalRouter.get("/", (c) => {
           <div class="tab" data-tab="overlays">Overlays</div>
           <div class="tab" data-tab="surveys">Surveys</div>
           <div class="tab" data-tab="data">Data</div>
+          <div class="tab" data-tab="pledges">Pledges</div>
           <div class="tab" data-tab="email">Email</div>
           <div class="tab" data-tab="settings">Settings</div>
         </nav>
@@ -781,6 +823,63 @@ adminPortalRouter.get("/", (c) => {
             <div class="card">
               <h2>Surveys by Type</h2>
               <div id="surveysByType"></div>
+            </div>
+          </div>
+
+          <!-- Pledges Tab -->
+          <div class="tab-content" id="pledgesTab">
+            <div style="display: flex; justify-content: space-between; align-items: flex-end; gap: 16px 32px; flex-wrap: wrap; margin-bottom: 20px;">
+              <div>
+                <h2 style="color: #fff; font-size: 22px;">Picture Pledge Tracker</h2>
+                <p style="color: #888; margin-top: 6px;">Each guest who picked their photo and gave an email address counts once.</p>
+              </div>
+              <div class="filter-row" style="margin-bottom: 0;">
+                <div class="form-group">
+                  <label for="pledgeTeamFilter">Team</label>
+                  <select id="pledgeTeamFilter" onchange="loadPledgeTracker()">
+                    <option value="">All Teams</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="pledgePeriodFilter">When</label>
+                  <select id="pledgePeriodFilter" onchange="loadPledgeTracker()">
+                    <option value="">All time</option>
+                    <option value="today">Today</option>
+                    <option value="7">Last 7 days</option>
+                    <option value="30">Last 30 days</option>
+                    <option value="this-year">This year</option>
+                    <option value="last-year">Last year</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="stats-grid" id="pledgeStats"></div>
+
+            <div class="card">
+              <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap;">
+                <h2>By Event</h2>
+                <span class="note" id="pledgeUpdated" style="margin: 0;"></span>
+              </div>
+              <div id="pledgeEventsLoading" class="loading">Counting pledges...</div>
+              <div style="overflow-x: auto;">
+                <table id="pledgeEventsTable" style="display: none;">
+                  <thead>
+                    <tr>
+                      <th>Event</th>
+                      <th class="wide-only">Date</th>
+                      <th class="wide-only">Team</th>
+                      <th class="num">Taken</th>
+                      <th class="num">Emailed</th>
+                      <th class="num">Waiting</th>
+                      <th class="num">Not Sent</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pledgeEventsBody"></tbody>
+                </table>
+              </div>
+              <div id="pledgeEventsEmpty" class="empty-state" style="display: none;"></div>
+              <div id="pledgeNotes"></div>
             </div>
           </div>
 
@@ -1299,6 +1398,7 @@ adminPortalRouter.get("/", (c) => {
                 loadSurveyResponses();
                 loadNoEventSurveys();
               }
+              if (tab.dataset.tab === 'pledges') loadPledgeTracker();
               if (tab.dataset.tab === 'email') {
                 loadEmailStatus();
                 loadEmailQueue();
@@ -1410,6 +1510,12 @@ adminPortalRouter.get("/", (c) => {
           if (!window.failoverBannerTimer) {
             window.failoverBannerTimer = setInterval(loadFailoverBanner, 30000);
           }
+          if (!window.pledgeTrackerTimer) {
+            window.pledgeTrackerTimer = setInterval(() => {
+              const onScreen = document.getElementById('pledgesTab').offsetParent !== null;
+              if (onScreen && !document.hidden) loadPledgeTracker();
+            }, 15000);
+          }
         }
 
         // Load overlays silently for dropdown (doesn't update UI table)
@@ -1468,7 +1574,7 @@ adminPortalRouter.get("/", (c) => {
         }
 
         function updateTeamDropdowns() {
-          const dropdowns = ['eventTeamFilter', 'dataTeamFilter', 'eventTeam'];
+          const dropdowns = ['eventTeamFilter', 'dataTeamFilter', 'pledgeTeamFilter', 'eventTeam'];
           dropdowns.forEach(id => {
             const select = document.getElementById(id);
             const currentValue = select.value;
@@ -2054,7 +2160,8 @@ adminPortalRouter.get("/", (c) => {
             '  - all participant email addresses for this event\\n' +
             '  - any pledge emails still waiting to send\\n\\n' +
             'This KEEPS:\\n' +
-            '  - all survey answers and age ranges for reporting\\n\\n' +
+            '  - all survey answers and age ranges for reporting\\n' +
+            '  - how many pledges were taken and emailed (just the numbers)\\n\\n' +
             'This cannot be undone.'
           )) return;
 
@@ -2072,7 +2179,7 @@ adminPortalRouter.get("/", (c) => {
             alert(
               'Purge complete for "' + venueName + '".\\n\\n' +
               'Deleted ' + (data.data.purgedPhotoCount || 0) + ' photo(s)\\n' +
-              'Deleted ' + (data.data.purgedPledgeCount || 0) + ' email address(es)\\n' +
+              'Deleted ' + (data.data.purgedPledgeCount || 0) + ' email address(es) still on file\\n' +
               'Deleted ' + (data.data.purgedQueuedEmailCount || 0) + ' unsent email(s)\\n\\n' +
               'Kept ' + (data.data.survivingSurveyResponseCount || 0) + ' survey response(s).'
             );
@@ -4414,6 +4521,131 @@ adminPortalRouter.get("/", (c) => {
             errorEl.style.display = 'block';
             console.error(err);
           }
+        }
+
+        // ===== Pledges =====
+        //
+        // How many guests took a picture pledge and what became of the email.
+        // The server does all the counting (src/lib/pledge-tracker.ts).
+
+        // The chosen period, in days as the office sees them.
+        function pledgePeriod() {
+          const now = new Date();
+          const year = now.getFullYear();
+          const daysAgo = (days) => new Date(year, now.getMonth(), now.getDate() - days);
+          switch (document.getElementById('pledgePeriodFilter').value) {
+            case 'today': return { since: daysAgo(0) };
+            case '7': return { since: daysAgo(6) };
+            case '30': return { since: daysAgo(29) };
+            case 'this-year': return { since: new Date(year, 0, 1) };
+            case 'last-year': return { since: new Date(year - 1, 0, 1), until: new Date(year, 0, 1) };
+            default: return {};
+          }
+        }
+
+        // Only the newest request may draw: changing a filter while an earlier
+        // one is on its way must not end up showing the earlier answer.
+        let pledgeRequest = 0;
+        let pledgeCountedAt = null;
+
+        async function loadPledgeTracker() {
+          const request = ++pledgeRequest;
+          const params = new URLSearchParams();
+          const teamId = document.getElementById('pledgeTeamFilter').value;
+          const period = pledgePeriod();
+          if (teamId) params.set('teamId', teamId);
+          if (period.since) params.set('since', period.since.toISOString());
+          if (period.until) params.set('until', period.until.toISOString());
+
+          const updatedEl = document.getElementById('pledgeUpdated');
+          try {
+            const res = await fetch(API_BASE + '/pledges/tracker?' + params.toString());
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const tracker = (await res.json()).data;
+            if (request !== pledgeRequest) return;
+
+            renderPledgeTracker(tracker);
+            pledgeCountedAt = new Date();
+            updatedEl.textContent = 'Updated ' + pledgeCountedAt.toLocaleTimeString() + '. Refreshes by itself.';
+          } catch (err) {
+            if (request !== pledgeRequest) return;
+            console.error('Failed to load the pledge tracker:', err);
+            if (pledgeCountedAt) {
+              updatedEl.textContent = 'Could not refresh. Last counted at ' + pledgeCountedAt.toLocaleTimeString() + '.';
+            } else {
+              document.getElementById('pledgeEventsLoading').textContent = 'Could not count the pledges. Trying again shortly.';
+            }
+          }
+        }
+
+        function renderPledgeTracker(tracker) {
+          const t = tracker.totals;
+          const note = (count, text) => count > 0 ? '<div class="note">' + count.toLocaleString() + ' ' + text + '</div>' : '';
+          const card = (title, value, color, small) =>
+            '<div class="stat-card"><h3>' + title + '</h3>' +
+            '<div class="value"' + (value > 0 ? ' style="color: ' + color + ';"' : '') + '>' + value.toLocaleString() + '</div>' +
+            small + '</div>';
+
+          document.getElementById('pledgeStats').innerHTML =
+            card('Picture pledges taken', t.taken, '#fff', note(t.withoutPicture, 'more pledged without a picture')) +
+            card('Photos emailed', t.emailed, '#4ade80', note(t.notRecorded, 'not recorded')) +
+            card('Waiting to send', t.waiting + t.onTablet, '#ffc107', note(t.onTablet, 'still on a tablet')) +
+            card('Could not be sent', t.failed, '#ff6b6b', '');
+
+          const loadingEl = document.getElementById('pledgeEventsLoading');
+          const tableEl = document.getElementById('pledgeEventsTable');
+          const emptyEl = document.getElementById('pledgeEventsEmpty');
+          loadingEl.style.display = 'none';
+
+          if (tracker.events.length === 0) {
+            tableEl.style.display = 'none';
+            emptyEl.style.display = 'block';
+            emptyEl.textContent = document.getElementById('pledgePeriodFilter').value
+              ? 'No picture pledges in this period.'
+              : 'No picture pledges yet.';
+          } else {
+            const cell = (value, color, small) =>
+              '<td class="num"><span style="color: ' + (value > 0 ? color : '#666') + ';">' + value.toLocaleString() + '</span>' + small + '</td>';
+
+            document.getElementById('pledgeEventsBody').innerHTML = tracker.events.map(event => {
+              const holding = isHoldingEvent({ id: event.eventId });
+              const place = holding ? '' : [event.venueCity, event.venueState].filter(Boolean).join(', ');
+              const date = holding ? '-' : formatEventInstant(event.eventDate, event.timeZone, { hour: undefined, minute: undefined });
+              const nothingRecorded = event.taken > 0 && event.notRecorded === event.taken;
+              return \`
+                <tr>
+                  <td>
+                    \${escapeHtml(event.venueName)}
+                    \${event.status === 'active' ? '<span class="badge badge-success" style="margin-left: 8px;">Active</span>' : ''}
+                    \${place ? '<div class="note">' + escapeHtml(place) + '</div>' : ''}
+                    <div class="note narrow-only">\${holding ? '' : date + '<br>'}\${escapeHtml(event.teamName)}</div>
+                  </td>
+                  <td class="wide-only" style="white-space: nowrap;">\${date}</td>
+                  <td class="wide-only">\${escapeHtml(event.teamName)}</td>
+                  \${cell(event.taken, '#fff', event.withoutPicture > 0 ? '<div class="note">+ ' + event.withoutPicture.toLocaleString() + ' without a picture</div>' : '')}
+                  \${nothingRecorded
+                    ? '<td class="num"><span class="note">Not recorded</span></td>'
+                    : cell(event.emailed, '#4ade80', note(event.notRecorded, 'not recorded'))}
+                  \${cell(event.waiting + event.onTablet, '#ffc107', note(event.onTablet, 'still on a tablet'))}
+                  \${cell(event.failed, '#ff6b6b', '')}
+                </tr>
+              \`;
+            }).join('');
+            tableEl.style.display = 'table';
+            emptyEl.style.display = 'none';
+          }
+
+          // Explain only what is actually on screen.
+          const explain = [
+            [t.onTablet, 'Still on a tablet', 'the guest finished, but that tablet has not sent the pledge in yet. Leave the app open on it with Tailscale on.'],
+            [t.failed, 'Not sent', 'the address was mistyped, or the event was cleared (24 hours after it ended) before the email could go out.'],
+            [t.notRecorded, 'Not recorded', 'the event was cleared before this tracker existed, or while the pledge was still on a tablet, so there is no telling whether the email went out.'],
+            [t.withoutPicture, 'Without a picture', 'the tablet was offline and had no photo to offer, or the guest skipped the email address. Not included in Taken.'],
+          ].filter(line => line[0] > 0);
+          document.getElementById('pledgeNotes').innerHTML = explain.length === 0 ? '' :
+            '<div style="margin-top: 20px; color: #888; font-size: 13px; line-height: 1.6;">' +
+            explain.map(line => '<p><strong style="color: #ccc;">' + line[1] + ':</strong> ' + line[2] + '</p>').join('') +
+            '</div>';
         }
 
         // ===== Email =====

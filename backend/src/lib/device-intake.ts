@@ -75,6 +75,41 @@ export function unknownEventMayStillArrive(): Promise<boolean> {
 }
 
 /**
+ * Add a photo entry for a picture pledge whose photo this server has no record
+ * of: its event was deleted in the office, or the photo reached the backup
+ * computer and hasn't been handed over yet. Returns the entry's id.
+ *
+ * Without one the pledge isn't counted as a picture pledge, and if its email
+ * never goes out nothing knows which framed copy has to be deleted. It keeps the
+ * photo's own id, so a hand-over from the backup fills this entry in rather than
+ * adding a second one.
+ */
+export async function recordMissingPhoto(photo: {
+  id: string | null | undefined;
+  localId: string;
+  teamId: string;
+  eventId: string;
+  finishedPhotoUrl: string;
+  takenAt: Date;
+}): Promise<string> {
+  const { id, takenAt, ...rest } = photo;
+  const created = await prisma.photo.create({
+    data: {
+      ...rest,
+      ...(id && { id }),
+      overlayType: "default",
+      status: "deleted", // Used, so no tablet should offer it
+      sentAt: takenAt,
+      usedAt: takenAt,
+      deletedAt: new Date(),
+      syncedAt: new Date(),
+    },
+    select: { id: true },
+  });
+  return created.id;
+}
+
+/**
  * Returns a function that says which team and event an item belongs under.
  *
  * Normally the ones it names. An item for an event the office has since deleted

@@ -87,8 +87,8 @@ class EventPurgeScheduler {
       const latePledges = await purgeLatePledges(new Date(now.getTime() - LATE_PLEDGE_MS));
       if (latePledges > 0) {
         console.log(
-          `[EventPurge] Deleted ${latePledges} pledge(s) that arrived after their event was ` +
-            `purged and could not be emailed within a week`
+          `[EventPurge] Erased the address and photo of ${latePledges} pledge(s) that arrived ` +
+            `after their event was purged and could not be emailed within a week`
         );
       }
 

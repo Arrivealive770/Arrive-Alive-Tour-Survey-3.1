@@ -51,6 +51,10 @@
     own public URL: read stored files with loadImage() in src/lib/file-storage.ts.
   - One bad record must never fail a whole sync batch. Tablets resend the same batch forever, so
     everything behind it gets stuck. Check items one by one inside the loop, not in the Zod schema.
+  - Never delete Pledge or Photo rows when erasing guest data. Blank the address and delete the files:
+    the rows are what the Pledges tab counts (src/lib/pledge-tracker.ts).
+  - Prisma relation filters between Photo and Pledge (`pledges: { some: ... }`) take over 20 seconds at
+    the owner's real volume (about 1,000 pledges a week). Use one grouped SQL query instead.
 </gotchas>
 
 <database>

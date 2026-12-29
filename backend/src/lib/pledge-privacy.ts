@@ -97,7 +97,35 @@ export async function purgeEventPhotos(eventId: string): Promise<{ purgedCount: 
   return { purgedCount: result.count };
 }
 
+/**
+ * Erase who took these pledges, and keep that they were taken.
+ *
+ * The rows stay, without an address, because they are what the pledge tracker
+ * counts (src/lib/pledge-tracker.ts). Deleting them took an event's numbers
+ * away the moment it was cleared.
+ */
+async function erasePledgeAddresses(
+  pledges: { eventId: string } | { id: string }
+): Promise<{ addresses: number; unsentEmails: number }> {
+  const [unsent, , erased] = await prisma.$transaction([
+    // Each of these holds a copy of the address.
+    prisma.emailQueue.deleteMany({ where: { pledge: pledges } }),
+    // Still waiting to be sent, and now they never can be.
+    prisma.pledge.updateMany({
+      where: { ...pledges, emailStatus: { in: ["pending", "queued"] } },
+      data: { emailStatus: "failed" },
+    }),
+    // The provider's reason for refusing one can quote the address.
+    prisma.pledge.updateMany({
+      where: { ...pledges, email: { not: "" } },
+      data: { email: "", emailPurgedAt: new Date(), emailError: null },
+    }),
+  ]);
+  return { addresses: erased.count, unsentEmails: unsent.count };
+}
+
 export interface PledgeEmailPurgeResult {
+  /** Addresses erased just now. Pledges already emailed lost theirs back then. */
   purgedPledgeCount: number;
   purgedQueuedEmailCount: number;
   survivingSurveyResponseCount: number;
@@ -106,29 +134,21 @@ export interface PledgeEmailPurgeResult {
 /**
  * Erase every participant email address recorded for an event.
  *
- * Pledge rows are deleted outright (they exist only to carry the address and
- * the photo link), which cascades away any EmailQueue rows still holding an
- * unsent address. Survey responses cannot be reached from here — there is no
- * foreign key between the two — so the answers survive; the count is returned
- * as proof.
+ * Survey responses cannot be reached from here — there is no foreign key
+ * between the two — so the answers survive; the count is returned as proof.
  */
 export async function purgeEventPledgeEmails(
   eventId: string
 ): Promise<PledgeEmailPurgeResult> {
-  // Counted before deleting so the response reports what was actually removed.
-  const purgedQueuedEmailCount = await prisma.emailQueue.count({
-    where: { pledge: { eventId } },
-  });
-
-  const deleted = await prisma.pledge.deleteMany({ where: { eventId } });
+  const erased = await erasePledgeAddresses({ eventId });
 
   const survivingSurveyResponseCount = await prisma.surveyResponse.count({
     where: { eventId },
   });
 
   return {
-    purgedPledgeCount: deleted.count,
-    purgedQueuedEmailCount,
+    purgedPledgeCount: erased.addresses,
+    purgedQueuedEmailCount: erased.unsentEmails,
     survivingSurveyResponseCount,
   };
 }
@@ -138,8 +158,8 @@ export async function purgeEventPledgeEmails(
  *
  * The tablet marks a photo's row the moment its pledge is saved, so
  * purgeEventPhotos leaves it alone — but the framed copy stays on disk, waiting
- * to be emailed. Only call this once the event's pledges are gone and nothing
- * needs those copies any more.
+ * to be emailed. Only call this once the event's addresses are erased and
+ * nothing needs those copies any more.
  */
 async function deleteLeftoverFinishedPhotos(eventId: string): Promise<void> {
   const leftovers = { eventId, status: "deleted", finishedPhotoUrl: { not: null } };
@@ -157,7 +177,7 @@ async function deleteLeftoverFinishedPhotos(eventId: string): Promise<void> {
  * Pledges that reached the server after their event was purged, from a tablet
  * that was switched off or stuck until then. An event is only purged once, so
  * an address here that never managed to be emailed would otherwise stay for
- * good, and so would its photo. Returns how many were deleted.
+ * good, and so would its photo. Returns how many were erased.
  */
 export async function purgeLatePledges(receivedBefore: Date): Promise<number> {
   const late = await prisma.pledge.findMany({
@@ -179,7 +199,7 @@ export async function purgeLatePledges(receivedBefore: Date): Promise<number> {
         data: { finishedPhotoUrl: null },
       });
     }
-    await prisma.pledge.deleteMany({ where: { id: pledge.id } });
+    await erasePledgeAddresses({ id: pledge.id });
   }
   return late.length;
 }
